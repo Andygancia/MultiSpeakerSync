@@ -54,7 +54,9 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer   # se Xcode non
 xcodebuild -project MultiSpeakerSync.xcodeproj -scheme MultiSpeakerSync -configuration Release build
 ```
 
-In alternativa `scripts/build-app.sh` compila una build universale (arm64 e x86_64) con SwiftPM, crea `build/MultiSpeaker Sync.app` e la firma ad hoc con Hardened Runtime ed entitlement per l'ingresso audio. Funziona anche con i soli Command Line Tools.
+In alternativa `scripts/build-app.sh` compila una build universale (arm64 e x86_64) con SwiftPM, crea `build/MultiSpeaker Sync.app` e la firma ad hoc con Hardened Runtime ed entitlement per l'ingresso audio. Richiede Xcode installato (oppure `DEVELOPER_DIR` che punta a una toolchain di Xcode): la build universale non funziona con i soli Command Line Tools.
+
+Nota: se il progetto sta in una cartella sincronizzata con iCloud (per esempio Scrivania o Documenti), non usare un `-derivedDataPath` dentro il progetto, perché `codesign` rifiuta gli attributi estesi del Finder che iCloud aggiunge. La posizione predefinita di DerivedData e `scripts/build-app.sh` (che esegue `xattr -cr`) vanno bene.
 
 ## Test
 
@@ -100,7 +102,7 @@ Attiva «Modalità simulata» nella barra degli strumenti, oppure avvia l'app co
 - **«… si è disconnessa»**: la riproduzione continua sulle altre casse; quando la cassa si ricollega viene riattivata con le stesse impostazioni.
 - **«… è di nuovo collegata»**: volume, ritardo e mute sono stati ripristinati, nessuna azione richiesta.
 - **«… non supporta il formato richiesto»**: se la cassa lavora a 16 kHz è in modalità vivavoce; scegli un altro microfono in Impostazioni di Sistema › Suono › Ingresso, poi scollega e ricollega la cassa. Gli altri casi sono dispositivi senza canali di uscita o con frequenza oltre 192.000 Hz.
-- **«L'uscita audio di sistema è cambiata»**: il suono non va più a MultiSpeaker Sync; usa «Ripristina uscita» nel banner o reimposta l'uscita nelle Impostazioni di Sistema.
+- **«L'uscita audio di sistema è cambiata»**: il suono non va più a MultiSpeaker Sync; usa «Ripristina MultiSpeaker Sync» nel banner o reimposta l'uscita nelle Impostazioni di Sistema.
 - **«Impossibile avviare l'audio»**: il banner riporta il motivo; controlla BlackHole e il permesso Microfono e riprova.
 - **«Profili non leggibili»**: il file dei profili era danneggiato; ne viene salvata una copia accanto all'originale e si riparte da un elenco vuoto.
 
