@@ -38,12 +38,18 @@ struct SaveProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var errorMessage: String?
+    /// Trimmed name the user was warned about; a second Salva with it overwrites.
+    @State private var confirmedOverwriteName: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Salva profilo").font(.headline)
             TextField("Festa soggiorno", text: $name)
                 .onSubmit(save)
+                .onChange(of: name) { _, _ in
+                    confirmedOverwriteName = nil
+                    errorMessage = nil
+                }
             if let errorMessage {
                 Text(errorMessage).font(.callout).foregroundStyle(.red)
             }
@@ -61,6 +67,12 @@ struct SaveProfileSheet: View {
     }
 
     private func save() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if model.profileNameConflicts(trimmed), confirmedOverwriteName != trimmed {
+            confirmedOverwriteName = trimmed
+            errorMessage = "Esiste già un profilo «\(trimmed)». Premi di nuovo Salva per sostituirlo."
+            return
+        }
         do {
             try model.saveProfile(named: name)
             dismiss()

@@ -896,4 +896,17 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(alert.message, "Il file dei profili non è leggibile.")
         XCTAssertFalse(model.alerts.contains { $0.kind == .engineFailure })
     }
+
+    func testProfileNameConflictsOnlyWithOtherProfiles() throws {
+        let store = makeStore()
+        let (model, _) = makeModel(store: store)
+        try model.saveProfile(named: "Festa")
+        try model.saveProfile(named: "Cena") // current profile is now "Cena"
+        XCTAssertTrue(model.profileNameConflicts("Festa"))
+        XCTAssertTrue(model.profileNameConflicts("  festa "))
+        XCTAssertFalse(model.profileNameConflicts("Cena"))
+        XCTAssertFalse(model.profileNameConflicts(" CENA"))
+        XCTAssertFalse(model.profileNameConflicts("Nuovo"))
+        XCTAssertFalse(model.profileNameConflicts("   "))
+    }
 }

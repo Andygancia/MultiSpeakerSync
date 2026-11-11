@@ -133,7 +133,12 @@ public final class CoreAudioSystem: AudioSystem {
         nextHandleID += 1
         running[handle] = RunningIO(deviceID: deviceID, procID: procID, state: state)
         lock.unlock()
-        watch(deviceID, uid: uid)
+        let aliveStatus = watch(deviceID, uid: uid)
+        if aliveStatus != noErr, !kind.isInput {
+            // Without the IsAlive listener a vanished speaker would never be reported.
+            stop(handle)
+            throw AudioSystemError.osStatus(aliveStatus, "add IsAlive listener")
+        }
         return handle
     }
 
@@ -220,18 +225,23 @@ public final class CoreAudioSystem: AudioSystem {
     private func addSystemListener(_ selector: AudioObjectPropertySelector, _ action: @escaping () -> Void) {
         var address = HAL.address(selector)
         let block: AudioObjectPropertyListenerBlock = { _, _ in action() }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block) == noErr {
+        let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, block)
+        if status == noErr {
             systemListeners.append((address, block))
+        } else {
+            coreAudioLog.error("System listener \(selector) registration failed: \(status)")
         }
     }
 
     /// Adds IsAlive / NominalSampleRate listeners the first time a device gets a running IOProc.
-    private func watch(_ deviceID: AudioDeviceID, uid: String) {
+    /// Failures are logged; returns the IsAlive registration status (`noErr` if already watched).
+    @discardableResult
+    private func watch(_ deviceID: AudioDeviceID, uid: String) -> OSStatus {
         lock.lock()
         defer { lock.unlock() }
         if let existing = watches[deviceID] {
             existing.refCount += 1
-            return
+            return noErr
         }
         let watch = DeviceWatch()
         let alive: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
@@ -243,13 +253,20 @@ public final class CoreAudioSystem: AudioSystem {
             let value = HAL.float64(deviceID, kAudioDevicePropertyNominalSampleRate) ?? 0
             self?.emit(.sampleRateChanged(uid: uid, rate: value))
         }
+        var aliveStatus = noErr
         for (selector, block) in [(kAudioDevicePropertyDeviceIsAlive, alive), (kAudioDevicePropertyNominalSampleRate, rate)] {
             var address = HAL.address(selector)
-            if AudioObjectAddPropertyListenerBlock(deviceID, &address, .main, block) == noErr {
+            let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, .main, block)
+            if status == noErr {
                 watch.listeners.append((address, block))
+            } else {
+                coreAudioLog.error("Listener \(selector) registration failed on device \(deviceID): \(status)")
+                if selector == kAudioDevicePropertyDeviceIsAlive { aliveStatus = status }
             }
         }
+        // Registered even when IsAlive failed, so `stop` → `unwatch` balances the refcount.
         watches[deviceID] = watch
+        return aliveStatus
     }
 
     private func unwatch(_ deviceID: AudioDeviceID) {

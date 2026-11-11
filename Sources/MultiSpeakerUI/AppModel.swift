@@ -359,6 +359,16 @@ public final class AppModel {
         try? store.markUsed(id: profile.id) // the profile is saved; remembering it is best effort
     }
 
+    /// True when `name` (trimmed, case-insensitive) belongs to a saved profile other than the
+    /// current one: saving would replace it, so the sheet asks for confirmation.
+    public func profileNameConflicts(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return profiles.contains {
+            $0.id != currentProfileID && $0.name.compare(trimmed, options: [.caseInsensitive]) == .orderedSame
+        }
+    }
+
     /// Deselects every speaker, then selects the profile's ones with their settings. A saved
     /// speaker that is not present becomes a `.disconnected` row that attaches when it returns.
     public func applyProfile(id: UUID) {

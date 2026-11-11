@@ -79,7 +79,7 @@ Al primo avvio dell'ascolto macOS chiede il permesso «Microfono»: serve per le
 3. Premi **Avvia**, poi imposta «MultiSpeaker Sync» come uscita in Impostazioni di Sistema › Suono › Uscita.
 4. **Ritardi e volume**: regola il ritardo (0–2000 ms), il volume e il mute di ogni cassa.
 5. **Test di sincronizzazione**: attiva il pulsante nella barra degli strumenti. Un click periodico sostituisce l'audio catturato (funziona anche senza BlackHole); l'app suggerisce i ritardi e puoi correggerli con i pulsanti di regolazione fine.
-6. **Profili**: il menu Profili salva e ricarica ritardi, volume, mute e casse scelte. Sono in `~/Library/Application Support/MultiSpeakerSync/profiles.json`.
+6. **Profili**: il menu Profili salva e ricarica ritardi, volume, mute e casse scelte. Sono in `~/Library/Application Support/MultiSpeakerSync/profiles.json`. Salvare con il nome di un altro profilo esistente chiede conferma: premi di nuovo Salva per sostituirlo.
 
 ## Modalità simulata
 
@@ -97,14 +97,17 @@ Attiva «Modalità simulata» nella barra degli strumenti, oppure avvia l'app co
 
 ## Risoluzione problemi
 
-- **«BlackHole non è installato»**: installa BlackHole 2ch (vedi sopra), riavvia l'audio o il Mac e riapri l'app, oppure prova la modalità simulata.
+- **«BlackHole non è installato»**: installa BlackHole 2ch (vedi sopra), riavvia l'audio o il Mac e riapri l'app, oppure prova la modalità simulata. Compare anche se BlackHole sparisce mentre l'audio è attivo: l'ascolto si ferma e, quando BlackHole torna disponibile, premi Avvia.
 - **«Accesso all'audio negato»**: concedi il permesso Microfono in Impostazioni di Sistema › Privacy e sicurezza › Microfono, poi premi Avvia.
 - **«… si è disconnessa»**: la riproduzione continua sulle altre casse; quando la cassa si ricollega viene riattivata con le stesse impostazioni.
 - **«… è di nuovo collegata»**: volume, ritardo e mute sono stati ripristinati, nessuna azione richiesta.
-- **«… non supporta il formato richiesto»**: se la cassa lavora a 16 kHz è in modalità vivavoce; scegli un altro microfono in Impostazioni di Sistema › Suono › Ingresso, poi scollega e ricollega la cassa. Gli altri casi sono dispositivi senza canali di uscita o con frequenza oltre 192.000 Hz.
+- **«… non supporta il formato richiesto»**: se la cassa lavora a 16 kHz è in modalità vivavoce; scegli un altro microfono in Impostazioni di Sistema › Suono › Ingresso, poi scollega e ricollega la cassa. Gli altri casi sono dispositivi senza canali di uscita, con frequenza oltre 192.000 Hz o che non accettano audio PCM float.
+- **«Troppe casse selezionate»**: si possono usare al massimo 8 casse contemporaneamente; la cassa in più viene deselezionata. Togline un'altra e riprova.
 - **«L'uscita audio di sistema è cambiata»**: il suono non va più a MultiSpeaker Sync; usa «Ripristina MultiSpeaker Sync» nel banner o reimposta l'uscita nelle Impostazioni di Sistema.
 - **«Impossibile avviare l'audio»**: il banner riporta il motivo; controlla BlackHole e il permesso Microfono e riprova.
+- **«Errore audio»**: una cassa non è partita mentre l'audio era già attivo; il banner riporta il motivo. Deseleziona e riseleziona la cassa, oppure premi Ferma e poi Avvia.
 - **«Profili non leggibili»**: il file dei profili era danneggiato; ne viene salvata una copia accanto all'originale e si riparte da un elenco vuoto.
+- **«Errore nei profili»**: non è stato possibile leggere o aggiornare `profiles.json`; il banner riporta il motivo. Controlla i permessi della cartella `~/Library/Application Support/MultiSpeakerSync`.
 
 ## msync-diag
 
@@ -125,5 +128,6 @@ Queste verifiche non sono state eseguibili in modo automatico:
 - Audio udibile sugli altoparlanti integrati.
 - Casse Bluetooth elencate e riprodotte (anche dispositivi multi-buffer).
 - Disconnessione e riconnessione degli AirPods, con il ritardo ripristinato.
+- Seleziona gli AirPods: nessun pallino arancione del microfono e il dispositivo resta a 48 kHz.
 - Gli indicatori di livello si aggiornano.
 - Controllo visivo di finestra, barra del test di sincronizzazione, menu Profili e Guida.

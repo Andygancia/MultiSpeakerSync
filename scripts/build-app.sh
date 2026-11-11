@@ -11,7 +11,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/MultiSpeakerSyncApp" "$APP/Contents/MacOS/MultiSpeakerSync"
 cp App/Info.plist "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string MultiSpeakerSync" "$APP/Contents/Info.plist"
+# Info.plist carries Xcode's $(EXECUTABLE_NAME) placeholder: replace it (adds the key if missing).
+plutil -replace CFBundleExecutable -string MultiSpeakerSync "$APP/Contents/Info.plist"
 
 # iCloud-synced folders add Finder extended attributes that codesign rejects (sometimes
 # re-added right after clearing), so clear and retry a few times.
