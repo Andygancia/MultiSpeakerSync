@@ -446,6 +446,102 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.alerts.contains { $0.kind == .deviceDisconnected(uid: "sim.boom") })
     }
 
+    /// Death reported while the device stays listed (see `testDeadButStillListedDeviceIsNotReattached`).
+    private func makeModelWithDeadBoom() async throws -> (AppModel, SimulatedAudioSystem) {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.boom", true)
+        model.setDelay("sim.boom", ms: 340)
+        await model.start()
+        sim.eventHandler?(.deviceDied(uid: "sim.boom"))
+        sim.eventHandler?(.devicesChanged)
+        XCTAssertEqual(try row(model, "sim.boom").status, .disconnected)
+        XCTAssertNil(model.engine.pipeline(for: "sim.boom"))
+        return (model, sim)
+    }
+
+    func testReselectingDeadDeviceReattachesIt() async throws {
+        let (model, _) = try await makeModelWithDeadBoom()
+        model.setSelected("sim.boom", false)
+        model.setSelected("sim.boom", true)
+        XCTAssertEqual(try row(model, "sim.boom").status, .active)
+        XCTAssertEqual(try XCTUnwrap(model.engine.pipeline(for: "sim.boom")).delayMs, 340, accuracy: 0.001)
+    }
+
+    func testStopAndStartReattachesDeadDevice() async throws {
+        let (model, _) = try await makeModelWithDeadBoom()
+        model.stop()
+        await model.start()
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(try row(model, "sim.boom").status, .active)
+        XCTAssertNotNil(model.engine.pipeline(for: "sim.boom"))
+    }
+
+    func testLosingCaptureStopsAndReportsMissingDriver() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        sim.simulateDisconnect(uid: BlackHoleConstants.captureUID)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertEqual(model.captureStatus, .missingDriver)
+        XCTAssertTrue(model.alerts.contains { $0.kind == .blackHoleMissing })
+        XCTAssertNil(model.engine.pipeline(for: "sim.jbl"))
+        XCTAssertEqual(try row(model, "sim.jbl").status, .available)
+        sim.simulateReconnect(uid: BlackHoleConstants.captureUID)
+        XCTAssertEqual(model.captureStatus, .ready(rate: 48_000))
+        XCTAssertFalse(model.isRunning) // the user presses Avvia
+    }
+
+    func testLosingCaptureDuringSyncTestResetsIt() async throws {
+        let (model, sim) = makeModel()
+        await model.start()
+        await model.setSyncTest(true)
+        sim.simulateDisconnect(uid: BlackHoleConstants.captureUID)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertFalse(model.isSyncTestActive)
+        XCTAssertEqual(model.engine.source, .capture)
+        XCTAssertEqual(model.captureStatus, .missingDriver)
+    }
+
+    func testCaptureListChangeWithoutDeathStopsEngine() async throws {
+        let stub = StubAudioSystem()
+        let model = makeModel(stub: stub)
+        await model.start()
+        XCTAssertTrue(model.isRunning)
+        // Remove it from the list but deliver only `devicesChanged`.
+        let handler = stub.base.eventHandler
+        stub.base.eventHandler = { if case .deviceDied = $0 { return }; handler?($0) }
+        stub.base.simulateDisconnect(uid: BlackHoleConstants.captureUID)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertEqual(model.captureStatus, .missingDriver)
+        XCTAssertTrue(model.alerts.contains { $0.kind == .blackHoleMissing })
+    }
+
+    func testSyncTestOnGeneratorUnaffectedByCaptureEvents() async throws {
+        let (model, sim) = makeModel(devices: devicesWithoutBlackHole)
+        await model.setSyncTest(true)
+        XCTAssertTrue(model.isRunning)
+        sim.eventHandler?(.deviceDied(uid: BlackHoleConstants.captureUID))
+        sim.eventHandler?(.devicesChanged)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertTrue(model.isSyncTestActive)
+        XCTAssertFalse(model.alerts.contains { $0.kind == .blackHoleMissing })
+    }
+
+    func testFailedCaptureRestartResetsSyncTest() async throws {
+        let stub = StubAudioSystem()
+        let model = makeModel(stub: stub)
+        await model.start()
+        await model.setSyncTest(true)
+        XCTAssertTrue(model.isSyncTestActive)
+        stub.inputError = AudioSystemError.osStatus(-50, "start device")
+        stub.base.simulateSampleRate(44_100, for: BlackHoleConstants.captureUID)
+        await model.pendingRestart?.value
+        XCTAssertFalse(model.isRunning)
+        XCTAssertFalse(model.isSyncTestActive)
+        XCTAssertEqual(model.engine.source, .capture)
+        XCTAssertTrue(model.alerts.contains { $0.kind == .engineFailure })
+    }
+
     func testSampleRateChangeRecreatesPipeline() async throws {
         let (model, sim) = makeModel()
         model.setSelected("sim.jbl", true)

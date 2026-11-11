@@ -67,6 +67,8 @@ public final class AppModel {
     /// Devices whose output refused the float32 stream format; not retried until the device
     /// goes away, changes rate, or the user selects it again.
     @ObservationIgnored private var unsupportedStreamUIDs: Set<String> = []
+    /// Capture device of the running engine; nil when stopped or running on the click generator.
+    @ObservationIgnored private var runningCaptureUID: String?
     /// Last default output seen, to tell whether a change moved sound away from the published output.
     @ObservationIgnored private var defaultOutputUID: String?
     /// Monotonic clock (seconds) for the level meters' decay.
@@ -113,14 +115,25 @@ public final class AppModel {
     // MARK: - Start / stop
 
     /// Publishes the virtual output, starts capture, then attaches every selected valid row.
+    /// Pressing Avvia also retries speakers that died or refused the format.
     public func start() async {
         guard !isRunning, !isStarting else { return }
+        deadUIDs.removeAll()
+        seenAbsentUIDs.removeAll()
+        unsupportedStreamUIDs.removeAll()
+        await startCapture()
+    }
+
+    /// `start()` without the user-initiated retries (used by the automatic restart).
+    @discardableResult
+    private func startCapture() async -> Bool {
+        guard !isRunning, !isStarting else { return false }
         guard let captureUID = virtualDevice.captureDeviceUID(in: system.devices()) else {
             captureStatus = .missingDriver
             enqueue(.blackHoleMissing())
-            return
+            return false
         }
-        await performStart(captureUID: captureUID)
+        return await performStart(captureUID: captureUID)
     }
 
     /// Starts the engine on `captureUID`, or on the click generator when nil (no virtual
@@ -142,6 +155,7 @@ public final class AppModel {
                 return false
             }
             isRunning = true
+            runningCaptureUID = captureUID
             if captureUID != nil {
                 captureStatus = .ready(rate: engine.inputSampleRate)
                 alerts.removeAll { [.blackHoleMissing, .permissionDenied, .engineFailure].contains($0.kind) }
@@ -173,6 +187,7 @@ public final class AppModel {
     private func stopEngine() {
         engine.stop()
         isRunning = false
+        runningCaptureUID = nil
         inputLevel = 0
         for i in outputs.indices {
             outputs[i].level = 0
@@ -247,11 +262,17 @@ public final class AppModel {
         guard let i = index(of: uid) else { return }
         outputs[i].isSelected = selected
         if selected {
-            if case .unsupported(let issue) = status(forDevice: device(uid)) {
+            // An explicit selection retries a speaker that died or refused the format.
+            deadUIDs.remove(uid)
+            seenAbsentUIDs.remove(uid)
+            unsupportedStreamUIDs.remove(uid)
+            let deviceStatus = status(forDevice: device(uid))
+            if case .unsupported(let issue) = deviceStatus {
                 outputs[i].status = .unsupported(issue)
                 enqueueReplacingDeviceAlerts(.unsupportedFormat(uid: uid, name: outputs[i].name, issue: issue), uid: uid)
                 return
             }
+            if outputs[i].status != .active { outputs[i].status = deviceStatus }
             if isRunning { attachPipeline(uid) }
         } else {
             idleEngine?.removeOutput(uid: uid)
@@ -462,6 +483,10 @@ public final class AppModel {
                 enqueue(.defaultOutputChanged(newName: name))
             }
         case .deviceDied(let uid):
+            if isRunning, uid == runningCaptureUID {
+                captureLost()
+                return
+            }
             idleEngine?.removeOutput(uid: uid)
             deadUIDs.insert(uid)
             seenAbsentUIDs.remove(uid)
@@ -479,7 +504,8 @@ public final class AppModel {
             if isStarting {
                 restartRequestedWhileStarting = true
             } else if isRunning {
-                restartEngine()
+                // Running on the click generator: the capture device is not in use.
+                if uid == runningCaptureUID { restartEngine() }
             } else {
                 refreshAll()
             }
@@ -512,14 +538,30 @@ public final class AppModel {
     }
 
     /// Stop + start, so every pipeline is re-created at the capture device's new rate.
+    /// A sync test keeps running across a successful restart and is reset by a failed one.
     private func restartEngine() {
         stopEngine()
         pendingRestart = Task { [weak self] in
-            await self?.start()
+            guard let self else { return }
+            if await !self.startCapture(), !self.isRunning, !self.isStarting {
+                self.resetSyncTest()
+            }
         }
     }
 
+    /// The capture device (BlackHole) died or left the list while running: stop everything
+    /// and report it. Its return only updates `captureStatus`; the user presses Avvia.
+    private func captureLost() {
+        resetSyncTest()
+        stopEngine()
+        captureStatus = .missingDriver
+        enqueue(.blackHoleMissing())
+    }
+
     private func refreshAll() {
+        if isRunning, let capture = runningCaptureUID, !system.devices().contains(where: { $0.uid == capture }) {
+            captureLost()
+        }
         refreshDevices()
         refreshSystemOutput()
         if !isRunning, captureStatus != .permissionDenied {
