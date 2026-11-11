@@ -9,9 +9,13 @@ public final class CoreAudioSystem: AudioSystem {
     /// Always invoked on the main queue.
     public var eventHandler: ((AudioSystemEvent) -> Void)?
 
+    /// `IOHandle.uid` of streams started with `startGenerator`.
+    public static let generatorUID = "generator"
+
     private let lock = NSLock()
     private var nextHandleID = 1
     private var running: [IOHandle: RunningIO] = [:]
+    private var generators: [IOHandle: TimerDrivenInput] = [:]
     private var watches: [AudioDeviceID: DeviceWatch] = [:]
     private var systemListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
@@ -27,7 +31,7 @@ public final class CoreAudioSystem: AudioSystem {
 
     deinit {
         lock.lock()
-        let handles = Array(running.keys)
+        let handles = Array(running.keys) + Array(generators.keys)
         lock.unlock()
         handles.forEach(stop)
         for (address, block) in systemListeners {
@@ -69,14 +73,23 @@ public final class CoreAudioSystem: AudioSystem {
     }
 
     public func startGenerator(sampleRate: Double, callback: @escaping InputCallback) throws -> IOHandle {
-        // Implemented with TimerDrivenInput in Task 7.
-        throw AudioSystemError.deviceNotFound("generator")
+        guard sampleRate.isFinite, sampleRate > 0 else { throw AudioSystemError.deviceNotFound(Self.generatorUID) }
+        let generator = TimerDrivenInput(sampleRate: sampleRate, callback: callback)
+        lock.lock()
+        let handle = IOHandle(id: nextHandleID, uid: Self.generatorUID)
+        nextHandleID += 1
+        generators[handle] = generator
+        lock.unlock()
+        generator.start()
+        return handle
     }
 
     public func stop(_ handle: IOHandle) {
         lock.lock()
         let io = running.removeValue(forKey: handle)
+        let generator = generators.removeValue(forKey: handle)
         lock.unlock()
+        generator?.stop()
         guard let io else { return }
         AudioDeviceStop(io.deviceID, io.procID)
         AudioDeviceDestroyIOProcID(io.deviceID, io.procID)
