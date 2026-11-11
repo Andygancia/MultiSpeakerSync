@@ -44,6 +44,14 @@ public final class HermiteResampler: @unchecked Sendable {
         for i in 0..<h { scratch[i] = 0 }
     }
 
+    @inline(__always)
+    private static func hermite(_ y0: Float, _ y1: Float, _ y2: Float, _ y3: Float, _ t: Float) -> Float {
+        let c1 = 0.5 * (y2 - y0)
+        let c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+        return ((c3 * t + c2) * t + c1) * t + y1
+    }
+
     /// Renders `frames` output frames into `out` (interleaved stereo).
     public func render(into out: UnsafeMutablePointer<Float>, frames: Int, ratio: Double, source: StereoRingBuffer) {
         precondition(frames <= maxOutputFrames, "frames exceeds maxOutputFrames")
@@ -57,22 +65,16 @@ public final class HermiteResampler: @unchecked Sendable {
             _ = source.read(into: scratch + h * 2, frames: needed)
         }
 
-        let buf = scratch
-        for j in 0..<frames {
+        var j = 0
+        while j < frames {
             let pos = phase + Double(j) * r
             let k = Int(pos.rounded(.down))
             let t = Float(pos - Double(k))
-            let base = k * 2
-            for c in 0..<2 {
-                let y0 = buf[base + c]
-                let y1 = buf[base + 2 + c]
-                let y2 = buf[base + 4 + c]
-                let y3 = buf[base + 6 + c]
-                let c1 = 0.5 * (y2 - y0)
-                let c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3
-                let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
-                out[j * 2 + c] = ((c3 * t + c2) * t + c1) * t + y1
-            }
+            let p = scratch + k * 2
+            let o = out + j * 2
+            o[0] = Self.hermite(p[0], p[2], p[4], p[6], t)
+            o[1] = Self.hermite(p[1], p[3], p[5], p[7], t)
+            j += 1
         }
 
         // Carry the last `h` frames (indices needed ..< needed + h) to the front.
