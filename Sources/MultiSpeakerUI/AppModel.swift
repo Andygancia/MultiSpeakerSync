@@ -37,6 +37,8 @@ public final class AppModel {
     public private(set) var isSyncTestActive = false
     /// Saved profiles, sorted by name.
     public private(set) var profiles: [Profile] = []
+    /// Drives the guide sheet in `ContentView`.
+    public var isGuidePresented = false
     /// The profile last applied or saved; cleared when it is deleted.
     public private(set) var currentProfileID: UUID?
     public var currentProfile: Profile? { profiles.first { $0.id == currentProfileID } }
@@ -373,7 +375,7 @@ public final class AppModel {
             NSWorkspace.shared.open(Self.privacySettingsURL)
             remove(alert)
         case .openGuide:
-            break // The guide arrives in a later task.
+            isGuidePresented = true
         }
     }
 

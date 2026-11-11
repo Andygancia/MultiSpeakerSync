@@ -176,6 +176,9 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.alerts.first?.title, "BlackHole non è installato")
         XCTAssertEqual(model.alerts.first?.actions, [.openGuide, .switchToSimulated])
         XCTAssertFalse(model.isRunning)
+        XCTAssertFalse(model.isGuidePresented)
+        model.perform(.openGuide, on: model.alerts[0])
+        XCTAssertTrue(model.isGuidePresented)
     }
 
     func testPermissionDeniedRaisesAlert() async {

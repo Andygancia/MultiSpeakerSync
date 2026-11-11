@@ -55,7 +55,7 @@ private func publish(_ system: CoreAudioSystem) -> Int32 {
         print("published output: \(provider.displayName) (\(uid))")
         return 0
     } catch AudioSystemError.deviceNotFound(let missing) {
-        FileHandle.standardError.write(Data("BlackHole 2ch is missing (device \(missing) not found). Install BlackHole 2ch (brew install blackhole-2ch) and retry.\n".utf8))
+        FileHandle.standardError.write(Data("BlackHole 2ch is missing (device \(missing) not found). Install BlackHole 2ch from https://existential.audio/blackhole/ and retry.\n".utf8))
         return 1
     } catch {
         FileHandle.standardError.write(Data("publish failed: \(error)\n".utf8))

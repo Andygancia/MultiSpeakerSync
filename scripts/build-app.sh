@@ -13,5 +13,6 @@ cp "$BIN_DIR/MultiSpeakerSyncApp" "$APP/Contents/MacOS/MultiSpeakerSync"
 cp App/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string MultiSpeakerSync" "$APP/Contents/Info.plist"
 
+xattr -cr "$APP"   # File Provider folders (iCloud Desktop) add Finder xattrs that codesign rejects
 codesign --force --options runtime --entitlements App/MultiSpeakerSync.entitlements -s - "$APP"
 echo "$(pwd)/$APP"

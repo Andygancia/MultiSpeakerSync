@@ -14,7 +14,8 @@ public struct ContentView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
+        @Bindable var model = model
+        return VStack(spacing: 0) {
             if let alert = model.alerts.first {
                 AlertBanner(alert: alert) { action in
                     if action == .switchToSimulated { isSimulated = true }
@@ -39,6 +40,7 @@ public struct ContentView: View {
             }
         }
         .sheet(isPresented: $isSavingProfile) { SaveProfileSheet(model: model) }
+        .sheet(isPresented: $model.isGuidePresented) { GuideView(model: model) }
         .confirmationDialog(
             "Eliminare il profilo «\(model.currentProfile?.name ?? "")»?",
             isPresented: $isConfirmingDelete, titleVisibility: .visible
@@ -73,6 +75,12 @@ public struct ContentView: View {
                 }
                 .toggleStyle(.button)
                 .disabled(model.isStarting)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { model.isGuidePresented = true } label: {
+                    Label("Guida", systemImage: "questionmark.circle")
+                }
+                .help("Apri la guida")
             }
             ToolbarItem(placement: .primaryAction) {
                 Toggle("Modalità simulata", isOn: $isSimulated)
