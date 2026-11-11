@@ -10,6 +10,17 @@ final class DelayMathTests: XCTestCase {
         XCTAssertEqual(DelayMath.ms(forFrames: 441, sampleRate: 44_100), 10, accuracy: 1e-9)
     }
 
+    func testFramesIsPureConversionAboveDelayCap() {
+        XCTAssertEqual(DelayMath.frames(forMs: 2_560, sampleRate: 48_000), 122_880)
+    }
+
+    func testFramesReturnsZeroForInvalidInput() {
+        XCTAssertEqual(DelayMath.frames(forMs: -5, sampleRate: 48_000), 0)
+        XCTAssertEqual(DelayMath.frames(forMs: .nan, sampleRate: 48_000), 0)
+        XCTAssertEqual(DelayMath.frames(forMs: .infinity, sampleRate: 48_000), 0)
+        XCTAssertEqual(DelayMath.frames(forMs: 100, sampleRate: 0), 0)
+    }
+
     func testClamp() {
         XCTAssertEqual(DelayMath.clampDelayMs(-5), 0)
         XCTAssertEqual(DelayMath.clampDelayMs(2_500), 2_000)

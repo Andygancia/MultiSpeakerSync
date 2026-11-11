@@ -13,10 +13,11 @@ public enum DelayMath {
     }
 
     /// Converts milliseconds to a whole number of frames, rounded to nearest.
-    /// Never negative. The input is clamped to the valid delay range first.
+    /// Pure conversion with no delay cap. Returns 0 for non-finite or
+    /// non-positive input, so it never traps and never returns negative.
     public static func frames(forMs ms: Double, sampleRate: Double) -> Int {
-        let clamped = clampDelayMs(ms)
-        return Int((clamped * sampleRate / 1_000).rounded(.toNearestOrAwayFromZero))
+        guard ms.isFinite, sampleRate.isFinite, ms > 0, sampleRate > 0 else { return 0 }
+        return Int((ms * sampleRate / 1_000).rounded(.toNearestOrAwayFromZero))
     }
 
     /// Converts a frame count to milliseconds.
