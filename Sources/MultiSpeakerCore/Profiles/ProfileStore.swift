@@ -6,6 +6,17 @@ public enum ProfileStoreError: Error, Equatable {
     case storeUnavailable
 }
 
+extension ProfileStoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidName: return "Inserisci un nome."
+        case .notFound: return "Profilo non trovato."
+        case .corruptedFileBackedUp(let url): return "Il file dei profili era danneggiato; copia salvata in \(url.path)."
+        case .storeUnavailable: return "Il file dei profili non è leggibile."
+        }
+    }
+}
+
 /// Saved profiles in `<directory>/profiles.json`:
 /// `{ "version": 1, "profiles": [...], "lastUsedProfileID": "..." }`, ISO 8601 dates.
 ///

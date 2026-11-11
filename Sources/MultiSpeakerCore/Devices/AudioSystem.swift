@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 
 public enum AudioSystemEvent: Equatable, Sendable {
@@ -26,6 +27,28 @@ public enum AudioSystemError: Error, Equatable {
     case deviceNotFound(String)
     case osStatus(Int32, String)
     case permissionDenied
+    /// The device's stream is not 32-bit float linear PCM; the payload describes it.
+    case unsupportedStreamFormat(String)
+
+    /// The device cannot run in the app's float32 format (the row is unusable, not a transient failure).
+    public var isUnsupportedFormat: Bool {
+        switch self {
+        case .unsupportedStreamFormat: return true
+        case .osStatus(let code, _): return code == Int32(kAudioDeviceUnsupportedFormatError)
+        default: return false
+        }
+    }
+}
+
+extension AudioSystemError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .deviceNotFound(let uid): return "Dispositivo non trovato (\(uid))."
+        case .osStatus(let code, let operation): return "Errore CoreAudio \(code) durante \(operation)."
+        case .permissionDenied: return "Accesso al microfono negato."
+        case .unsupportedStreamFormat(let detail): return "Formato audio non supportato: \(detail)."
+        }
+    }
 }
 
 /// The only way the rest of the app talks to audio hardware.

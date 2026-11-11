@@ -1,12 +1,18 @@
+import CoreAudio
 import XCTest
 @testable import MultiSpeakerCore
 @testable import MultiSpeakerUI
 
-/// `AudioSystem` that forwards to a simulated system but fails every `startInput`.
-private final class ThrowingInputSystem: AudioSystem {
-    let base = SimulatedAudioSystem(clock: .manual)
-    let error: Error
-    init(error: Error) { self.error = error }
+/// `AudioSystem` that forwards to a simulated system, failing `startInput` while
+/// `inputError` is set and `startOutput` for the UIDs in `outputErrors`.
+private final class StubAudioSystem: AudioSystem {
+    let base: SimulatedAudioSystem
+    var inputError: Error?
+    var outputErrors: [String: Error] = [:]
+    init(devices: [AudioDeviceInfo] = SimulatedAudioSystem.defaultDevices, inputError: Error? = nil) {
+        base = SimulatedAudioSystem(clock: .manual, devices: devices)
+        self.inputError = inputError
+    }
     var eventHandler: ((AudioSystemEvent) -> Void)? {
         get { base.eventHandler }
         set { base.eventHandler = newValue }
@@ -14,9 +20,13 @@ private final class ThrowingInputSystem: AudioSystem {
     func devices() -> [AudioDeviceInfo] { base.devices() }
     func defaultOutputUID() -> String? { base.defaultOutputUID() }
     func setDefaultOutput(uid: String) throws { try base.setDefaultOutput(uid: uid) }
-    func startInput(uid: String, callback: @escaping InputCallback) throws -> IOHandle { throw error }
+    func startInput(uid: String, callback: @escaping InputCallback) throws -> IOHandle {
+        if let inputError { throw inputError }
+        return try base.startInput(uid: uid, callback: callback)
+    }
     func startOutput(uid: String, callback: @escaping OutputCallback) throws -> IOHandle {
-        try base.startOutput(uid: uid, callback: callback)
+        if let error = outputErrors[uid] { throw error }
+        return try base.startOutput(uid: uid, callback: callback)
     }
     func startGenerator(sampleRate: Double, callback: @escaping InputCallback) throws -> IOHandle {
         try base.startGenerator(sampleRate: sampleRate, callback: callback)
@@ -181,10 +191,13 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.isGuidePresented)
     }
 
+    private func makeModel(stub: StubAudioSystem, store: ProfileStore? = nil) -> AppModel {
+        AppModel(system: stub, virtualDevice: SimulatedVirtualDevice(system: stub.base),
+                 profileStore: store, isSimulated: true)
+    }
+
     func testPermissionDeniedRaisesAlert() async {
-        let system = ThrowingInputSystem(error: AudioSystemError.permissionDenied)
-        let model = AppModel(system: system, virtualDevice: SimulatedVirtualDevice(system: system.base),
-                             profileStore: nil, isSimulated: true)
+        let model = makeModel(stub: StubAudioSystem(inputError: AudioSystemError.permissionDenied))
         await model.start()
         XCTAssertEqual(model.alerts.first?.kind, .permissionDenied)
         XCTAssertEqual(model.alerts.first?.title, "Accesso all'audio negato")
@@ -193,13 +206,89 @@ final class AppModelTests: XCTestCase {
     }
 
     func testOtherErrorsRaiseEngineFailure() async {
-        let system = ThrowingInputSystem(error: AudioSystemError.osStatus(-1, "boom"))
-        let model = AppModel(system: system, virtualDevice: SimulatedVirtualDevice(system: system.base),
-                             profileStore: nil, isSimulated: true)
+        let model = makeModel(stub: StubAudioSystem(inputError: AudioSystemError.osStatus(-1, "boom")))
         await model.start()
         XCTAssertEqual(model.alerts.first?.kind, .engineFailure)
         XCTAssertEqual(model.alerts.first?.title, "Impossibile avviare l'audio")
+        XCTAssertEqual(model.alerts.first?.message, "Errore CoreAudio -1 durante boom.")
+        XCTAssertFalse(model.alerts.first?.message.contains("error 1") ?? true)
         XCTAssertFalse(model.isRunning)
+    }
+
+    // MARK: - Error reporting
+
+    /// Default devices plus `count` extra stereo outputs `sim.extra<N>`.
+    private func devicesWithExtraOutputs(_ count: Int) -> [AudioDeviceInfo] {
+        SimulatedAudioSystem.defaultDevices + (1...count).map {
+            AudioDeviceInfo(uid: "sim.extra\($0)", name: "Extra \($0)", transport: .usb, inputChannels: 0,
+                            outputChannels: 2, nominalSampleRate: 48_000, outputLatencyMs: 0)
+        }
+    }
+
+    func testTooManyOutputsRaisesAlertAndDeselects() async throws {
+        let (model, _) = makeModel(devices: devicesWithExtraOutputs(5))
+        await model.start()
+        let uids = model.outputs.map(\.uid)
+        XCTAssertEqual(uids.count, 9)
+        for uid in uids.prefix(8) { model.setSelected(uid, true) }
+        XCTAssertTrue(model.alerts.isEmpty)
+        let ninth = uids[8]
+        model.setSelected(ninth, true)
+        let alert = try XCTUnwrap(model.alerts.first)
+        XCTAssertEqual(alert.kind, .tooManyOutputs)
+        XCTAssertEqual(alert.title, "Troppe casse selezionate")
+        XCTAssertEqual(alert.message, "Puoi usare al massimo 8 casse contemporaneamente.")
+        XCTAssertFalse(try row(model, ninth).isSelected)
+        XCTAssertEqual(try row(model, ninth).status, .available)
+        XCTAssertNil(model.engine.pipeline(for: ninth))
+        XCTAssertEqual(model.outputs.filter { $0.status == .active }.count, 8)
+    }
+
+    func testUnsupportedStreamFormatMarksRowUnsupported() async throws {
+        let stub = StubAudioSystem()
+        stub.outputErrors["sim.jbl"] = AudioSystemError.unsupportedStreamFormat("lpcm 16 bit")
+        stub.outputErrors["sim.boom"] = AudioSystemError.osStatus(Int32(kAudioDeviceUnsupportedFormatError), "start device")
+        let model = makeModel(stub: stub)
+        model.setSelected("sim.jbl", true)
+        model.setSelected("sim.boom", true)
+        model.setSelected("sim.mac", true)
+        await model.start()
+        XCTAssertTrue(model.isRunning)
+        for uid in ["sim.jbl", "sim.boom"] {
+            XCTAssertEqual(try row(model, uid).status, .unsupported(.unsupportedStreamFormat))
+            XCTAssertNil(model.engine.pipeline(for: uid))
+            let alert = try XCTUnwrap(model.alerts.first { $0.kind == .unsupportedFormat(uid: uid) })
+            XCTAssertEqual(alert.message, "Il dispositivo non usa un formato PCM float compatibile.")
+        }
+        XCTAssertFalse(model.alerts.contains { $0.kind == .engineFailure })
+        XCTAssertEqual(try row(model, "sim.mac").status, .active)
+        // A later device list refresh does not retry it or flip it back to available.
+        stub.base.eventHandler?(.devicesChanged)
+        XCTAssertEqual(try row(model, "sim.jbl").status, .unsupported(.unsupportedStreamFormat))
+    }
+
+    func testAttachFailureWhileRunningUsesRunningTitle() async throws {
+        let stub = StubAudioSystem()
+        stub.outputErrors["sim.jbl"] = AudioSystemError.osStatus(-50, "start device")
+        let model = makeModel(stub: stub)
+        await model.start()
+        model.setSelected("sim.jbl", true)
+        let alert = try XCTUnwrap(model.alerts.first)
+        XCTAssertEqual(alert.kind, .engineFailure)
+        XCTAssertEqual(alert.title, "Errore audio")
+        XCTAssertEqual(alert.message, "Errore CoreAudio -50 durante start device.")
+        XCTAssertEqual(try row(model, "sim.jbl").status, .available)
+    }
+
+    func testAlertCopyForNewKinds() {
+        XCTAssertEqual(AppAlert.engineFailure(EngineError.notRunning).title, "Impossibile avviare l'audio")
+        XCTAssertEqual(AppAlert.engineFailure(EngineError.notRunning, whileRunning: true).title, "Errore audio")
+        let profile = AppAlert.profileError(ProfileStoreError.notFound)
+        XCTAssertEqual(profile.kind, .profileError)
+        XCTAssertEqual(profile.title, "Errore nei profili")
+        XCTAssertEqual(profile.message, "Profilo non trovato.")
+        XCTAssertEqual(AppAlert.unsupportedFormat(uid: "u", name: "X", issue: .unsupportedStreamFormat).message,
+                       "Il dispositivo non usa un formato PCM float compatibile.")
     }
 
     func testAlertsAreDeduplicated() async {
@@ -694,5 +783,21 @@ final class AppModelTests: XCTestCase {
             XCTAssertEqual($0 as? ProfileStoreError, .storeUnavailable)
         }
         XCTAssertNil(model.currentProfileID)
+    }
+
+    func testDeleteProfileFailureRaisesProfileError() throws {
+        let store = makeStore()
+        try FileManager.default.createDirectory(at: store.directory.appendingPathComponent("profiles.json"),
+                                                withIntermediateDirectories: true)
+        let (model, _) = makeModel(store: store)
+        // The failed load is a profile problem too, not an audio one.
+        XCTAssertEqual(model.alerts.map(\.kind), [.profileError])
+        model.alerts.forEach { model.perform(.dismiss, on: $0) }
+        model.deleteProfile(id: UUID())
+        let alert = try XCTUnwrap(model.alerts.first)
+        XCTAssertEqual(alert.kind, .profileError)
+        XCTAssertEqual(alert.title, "Errore nei profili")
+        XCTAssertEqual(alert.message, "Il file dei profili non è leggibile.")
+        XCTAssertFalse(model.alerts.contains { $0.kind == .engineFailure })
     }
 }

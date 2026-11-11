@@ -5,7 +5,8 @@ import MultiSpeakerCore
 public struct AppAlert: Identifiable, Equatable {
     public enum Kind: Equatable {
         case blackHoleMissing, permissionDenied, deviceDisconnected(uid: String), deviceReconnected(uid: String),
-             unsupportedFormat(uid: String), defaultOutputChanged, engineFailure, profileFileCorrupted
+             unsupportedFormat(uid: String), defaultOutputChanged, engineFailure, profileFileCorrupted,
+             tooManyOutputs, profileError
     }
 
     public enum Action: Equatable {
@@ -63,6 +64,8 @@ public struct AppAlert: Identifiable, Equatable {
             message = "Il dispositivo non ha canali di uscita."
         case .rateTooHigh(let rate):
             message = "La frequenza di campionamento \(Int(rate)) Hz non è supportata (massimo 192.000 Hz)."
+        case .unsupportedStreamFormat:
+            message = "Il dispositivo non usa un formato PCM float compatibile."
         }
         return AppAlert(kind: .unsupportedFormat(uid: uid),
                         title: "«\(name)» non supporta il formato richiesto",
@@ -77,10 +80,26 @@ public struct AppAlert: Identifiable, Equatable {
                  actions: [.restoreDefaultOutput, .dismiss])
     }
 
-    public static func engineFailure(_ error: Error) -> AppAlert {
+    /// `whileRunning`: the audio was already playing (a speaker failed to attach, a hot-plug
+    /// failed) rather than failing to start.
+    public static func engineFailure(_ error: Error, whileRunning: Bool = false) -> AppAlert {
         AppAlert(kind: .engineFailure,
-                 title: "Impossibile avviare l'audio",
+                 title: whileRunning ? "Errore audio" : "Impossibile avviare l'audio",
                  message: "\(error.localizedDescription)",
+                 actions: [.dismiss])
+    }
+
+    public static func tooManyOutputs() -> AppAlert {
+        AppAlert(kind: .tooManyOutputs,
+                 title: "Troppe casse selezionate",
+                 message: EngineError.tooManyOutputs.localizedDescription,
+                 actions: [.dismiss])
+    }
+
+    public static func profileError(_ error: Error) -> AppAlert {
+        AppAlert(kind: .profileError,
+                 title: "Errore nei profili",
+                 message: error.localizedDescription,
                  actions: [.dismiss])
     }
 

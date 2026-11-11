@@ -1,3 +1,4 @@
+import CoreAudio
 import XCTest
 @testable import MultiSpeakerCore
 
@@ -151,5 +152,24 @@ final class AudioEngineTests: XCTestCase {
             crossings += 1
         }
         XCTAssertEqual(Double(crossings), 440, accuracy: 2)
+    }
+
+    func testErrorDescriptionsAreItalian() {
+        XCTAssertEqual(AudioSystemError.deviceNotFound("x.uid").localizedDescription, "Dispositivo non trovato (x.uid).")
+        XCTAssertEqual(AudioSystemError.osStatus(-50, "start device").localizedDescription,
+                       "Errore CoreAudio -50 durante start device.")
+        XCTAssertEqual(AudioSystemError.permissionDenied.localizedDescription, "Accesso al microfono negato.")
+        XCTAssertEqual(AudioSystemError.unsupportedStreamFormat("lpcm 16 bit").localizedDescription,
+                       "Formato audio non supportato: lpcm 16 bit.")
+        XCTAssertEqual(EngineError.tooManyOutputs.localizedDescription, "Puoi usare al massimo 8 casse contemporaneamente.")
+        XCTAssertEqual(EngineError.alreadyRunning.localizedDescription, "L'audio è già in esecuzione.")
+        XCTAssertEqual(EngineError.notRunning.localizedDescription, "L'audio non è in esecuzione.")
+    }
+
+    func testUnsupportedFormatErrorsAreRecognized() {
+        XCTAssertTrue(AudioSystemError.unsupportedStreamFormat("x").isUnsupportedFormat)
+        XCTAssertTrue(AudioSystemError.osStatus(Int32(kAudioDeviceUnsupportedFormatError), "start device").isUnsupportedFormat)
+        XCTAssertFalse(AudioSystemError.osStatus(-50, "start device").isUnsupportedFormat)
+        XCTAssertFalse(AudioSystemError.permissionDenied.isUnsupportedFormat)
     }
 }

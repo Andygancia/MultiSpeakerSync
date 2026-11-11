@@ -184,4 +184,12 @@ final class ProfileStoreTests: XCTestCase {
         try store.rename(id: b.id, to: "CENA") // same profile, case change is fine
         XCTAssertEqual(store.profiles.map(\.name), ["CENA", "Festa"])
     }
+
+    func testErrorDescriptionsAreItalian() {
+        XCTAssertEqual(ProfileStoreError.invalidName.localizedDescription, "Inserisci un nome.")
+        XCTAssertEqual(ProfileStoreError.notFound.localizedDescription, "Profilo non trovato.")
+        XCTAssertEqual(ProfileStoreError.corruptedFileBackedUp(URL(fileURLWithPath: "/tmp/p.json")).localizedDescription,
+                       "Il file dei profili era danneggiato; copia salvata in /tmp/p.json.")
+        XCTAssertEqual(ProfileStoreError.storeUnavailable.localizedDescription, "Il file dei profili non è leggibile.")
+    }
 }

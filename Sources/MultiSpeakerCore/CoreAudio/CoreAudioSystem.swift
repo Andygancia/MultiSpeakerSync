@@ -171,8 +171,16 @@ public final class CoreAudioSystem: AudioSystem {
             && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
         if !isFloat {
-            throw AudioSystemError.osStatus(Int32(kAudioDeviceUnsupportedFormatError), "stream format")
+            let kind = format.mFormatFlags & kAudioFormatFlagIsFloat != 0 ? "float" : "intero"
+            throw AudioSystemError.unsupportedStreamFormat(
+                "\(Self.fourCC(format.mFormatID)) \(format.mBitsPerChannel) bit \(kind)")
         }
+    }
+
+    private static func fourCC(_ code: UInt32) -> String {
+        let bytes = [24, 16, 8, 0].map { UInt8((code >> UInt32($0)) & 0xFF) }
+        guard bytes.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) else { return String(code) }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func ensureMicrophonePermission() throws {

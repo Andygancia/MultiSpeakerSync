@@ -5,6 +5,16 @@ public enum EngineError: Error, Equatable {
     case tooManyOutputs, alreadyRunning, notRunning
 }
 
+extension EngineError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .tooManyOutputs: return "Puoi usare al massimo \(EngineConfig.maxOutputs) casse contemporaneamente."
+        case .alreadyRunning: return "L'audio è già in esecuzione."
+        case .notRunning: return "L'audio non è in esecuzione."
+        }
+    }
+}
+
 /// Captures one input (BlackHole, or a device-less generator) and fans it out to
 /// up to `EngineConfig.maxOutputs` per-speaker `OutputPipeline`s.
 ///

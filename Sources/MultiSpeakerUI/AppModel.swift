@@ -64,6 +64,9 @@ public final class AppModel {
     /// until a listing without it (`seenAbsentUIDs`) proves it went away and came back.
     @ObservationIgnored private var deadUIDs: Set<String> = []
     @ObservationIgnored private var seenAbsentUIDs: Set<String> = []
+    /// Devices whose output refused the float32 stream format; not retried until the device
+    /// goes away, changes rate, or the user selects it again.
+    @ObservationIgnored private var unsupportedStreamUIDs: Set<String> = []
     /// Last default output seen, to tell whether a change moved sound away from the published output.
     @ObservationIgnored private var defaultOutputUID: String?
     /// Monotonic clock (seconds) for the level meters' decay.
@@ -279,7 +282,8 @@ public final class AppModel {
 
     /// Creates the row's pipeline with the row's current values. Requires a running engine.
     private func attachPipeline(_ uid: String) {
-        guard isRunning, !deadUIDs.contains(uid), let i = index(of: uid), let info = device(uid),
+        guard isRunning, !deadUIDs.contains(uid), !unsupportedStreamUIDs.contains(uid),
+              let i = index(of: uid), let info = device(uid),
               FormatValidator.validateOutput(info) == nil else { return }
         do {
             let pipeline = try engine.addOutput(uid: uid, outputSampleRate: info.nominalSampleRate)
@@ -287,9 +291,18 @@ public final class AppModel {
             pipeline.volume = outputs[i].volume
             pipeline.isMuted = outputs[i].isMuted
             outputs[i].status = .active
+        } catch let error as AudioSystemError where error.isUnsupportedFormat {
+            unsupportedStreamUIDs.insert(uid)
+            outputs[i].status = .unsupported(.unsupportedStreamFormat)
+            enqueueReplacingDeviceAlerts(.unsupportedFormat(uid: uid, name: outputs[i].name,
+                                                            issue: .unsupportedStreamFormat), uid: uid)
+        } catch EngineError.tooManyOutputs {
+            outputs[i].isSelected = false
+            outputs[i].status = .available
+            enqueue(.tooManyOutputs())
         } catch {
             outputs[i].status = .available
-            enqueue(.engineFailure(error))
+            enqueue(.engineFailure(error, whileRunning: true))
         }
     }
 
@@ -303,7 +316,7 @@ public final class AppModel {
         } catch ProfileStoreError.corruptedFileBackedUp(let backup) {
             enqueue(.profileFileCorrupted(backup: backup))
         } catch {
-            enqueue(.engineFailure(error))
+            enqueue(.profileError(error))
         }
         profiles = store.profiles
         if let id = store.lastUsedProfileID, profiles.contains(where: { $0.id == id }) {
@@ -342,12 +355,12 @@ public final class AppModel {
             setSelected(settings.deviceUID, true)
         }
         currentProfileID = id
-        do { try store.markUsed(id: id) } catch { enqueue(.engineFailure(error)) }
+        do { try store.markUsed(id: id) } catch { enqueue(.profileError(error)) }
     }
 
     public func deleteProfile(id: UUID) {
         guard let store = profileStore else { return }
-        do { try store.delete(id: id) } catch { enqueue(.engineFailure(error)) }
+        do { try store.delete(id: id) } catch { enqueue(.profileError(error)) }
         profiles = store.profiles
         if currentProfileID == id { currentProfileID = nil }
     }
@@ -368,7 +381,7 @@ public final class AppModel {
                 try system.setDefaultOutput(uid: uid)
                 remove(alert)
             } catch {
-                enqueue(.engineFailure(error))
+                enqueue(.engineFailure(error, whileRunning: isRunning))
             }
             refreshSystemOutput()
         case .openPrivacySettings:
@@ -473,6 +486,7 @@ public final class AppModel {
             return
         }
         guard !deadUIDs.contains(uid) else { return }
+        unsupportedStreamUIDs.remove(uid) // a new rate may come with a usable format
         guard let i = index(of: uid), let info = device(uid) else {
             refreshAll()
             return
@@ -528,6 +542,7 @@ public final class AppModel {
         if let publishedUID { internalUIDs.insert(publishedUID) }
         let candidates = FormatValidator.outputCandidates(devices, internalUIDs: internalUIDs)
         let present = Set(devices.map(\.uid))
+        unsupportedStreamUIDs.formIntersection(present)
         for uid in deadUIDs {
             if !present.contains(uid) {
                 seenAbsentUIDs.insert(uid)
@@ -614,6 +629,7 @@ public final class AppModel {
 
     private func status(forDevice info: AudioDeviceInfo?) -> ConnectionStatus {
         guard let info else { return .disconnected }
+        if unsupportedStreamUIDs.contains(info.uid) { return .unsupported(.unsupportedStreamFormat) }
         if let issue = FormatValidator.validateOutput(info) { return .unsupported(issue) }
         return .available
     }

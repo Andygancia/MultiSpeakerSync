@@ -4,6 +4,8 @@ public enum FormatIssue: Equatable {
     case noOutputChannels
     case handsFreeMode(rate: Double)
     case rateTooHigh(rate: Double)
+    /// The device refused to start in 32-bit float PCM.
+    case unsupportedStreamFormat
 }
 
 /// Decides which devices are usable as speaker outputs.
