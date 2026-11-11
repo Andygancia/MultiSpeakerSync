@@ -1,7 +1,8 @@
 import Foundation
 import MultiSpeakerCore
 
-/// Diagnostic CLI: `list` prints the devices, `tone <uid> [seconds]` plays a 440 Hz sine.
+/// Diagnostic CLI: `list` prints the devices, `tone <uid> [seconds]` plays a 440 Hz sine,
+/// `publish` creates (or reuses) the "MultiSpeaker Sync" output.
 
 private final class SineState {
     var phase: Double = 0
@@ -11,7 +12,7 @@ private final class SineState {
 }
 
 private func printUsage() {
-    FileHandle.standardError.write(Data("usage: msync-diag list | tone <uid> [seconds]\n".utf8))
+    FileHandle.standardError.write(Data("usage: msync-diag list | tone <uid> [seconds] | publish\n".utf8))
 }
 
 private func list(_ system: CoreAudioSystem) {
@@ -47,6 +48,21 @@ private func tone(_ system: CoreAudioSystem, uid: String, seconds: Double) -> In
     }
 }
 
+private func publish(_ system: CoreAudioSystem) -> Int32 {
+    let provider = BlackHoleVirtualDevice(system: system)
+    do {
+        let uid = try provider.ensurePublishedOutput()
+        print("published output: \(provider.displayName) (\(uid))")
+        return 0
+    } catch AudioSystemError.deviceNotFound(let missing) {
+        FileHandle.standardError.write(Data("BlackHole 2ch is missing (device \(missing) not found). Install BlackHole 2ch (brew install blackhole-2ch) and retry.\n".utf8))
+        return 1
+    } catch {
+        FileHandle.standardError.write(Data("publish failed: \(error)\n".utf8))
+        return 1
+    }
+}
+
 let arguments = CommandLine.arguments.dropFirst()
 let system = CoreAudioSystem()
 switch arguments.first {
@@ -57,6 +73,8 @@ case "tone":
     guard let uid = rest.first else { printUsage(); exit(2) }
     let seconds = rest.count > 1 ? (Double(rest[1]) ?? 2) : 2
     exit(tone(system, uid: uid, seconds: seconds))
+case "publish":
+    exit(publish(system))
 default:
     printUsage()
     exit(2)

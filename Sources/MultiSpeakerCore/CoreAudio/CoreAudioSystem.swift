@@ -390,7 +390,7 @@ private final class IOState {
 
 // MARK: - HAL property helpers
 
-private enum HAL {
+enum HAL {
     static func address(_ selector: AudioObjectPropertySelector,
                         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
