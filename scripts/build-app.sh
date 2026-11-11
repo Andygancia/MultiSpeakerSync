@@ -13,7 +13,12 @@ cp "$BIN_DIR/MultiSpeakerSyncApp" "$APP/Contents/MacOS/MultiSpeakerSync"
 cp App/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string MultiSpeakerSync" "$APP/Contents/Info.plist"
 
-# iCloud-synced folders add Finder extended attributes that codesign rejects.
-xattr -cr "$APP"
-codesign --force --options runtime --entitlements App/MultiSpeakerSync.entitlements -s - "$APP"
+# iCloud-synced folders add Finder extended attributes that codesign rejects (sometimes
+# re-added right after clearing), so clear and retry a few times.
+for attempt in 1 2 3 4 5; do
+    xattr -cr "$APP"
+    if codesign --force --options runtime --entitlements App/MultiSpeakerSync.entitlements -s - "$APP"; then break; fi
+    [ "$attempt" = 5 ] && exit 1
+    sleep 1
+done
 echo "$(pwd)/$APP"
