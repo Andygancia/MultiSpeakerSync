@@ -66,6 +66,8 @@ struct SaveProfileSheet: View {
             dismiss()
         } catch ProfileStoreError.invalidName {
             errorMessage = "Inserisci un nome."
+        } catch ProfileStoreError.storeUnavailable {
+            errorMessage = "Impossibile salvare: il file dei profili non è leggibile."
         } catch {
             errorMessage = "Impossibile salvare il profilo: \(error.localizedDescription)"
         }

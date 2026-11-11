@@ -2,6 +2,8 @@ import Foundation
 
 public enum ProfileStoreError: Error, Equatable {
     case invalidName, notFound, corruptedFileBackedUp(URL)
+    /// The last `load()` failed without the file being backed up: writing would overwrite it.
+    case storeUnavailable
 }
 
 /// Saved profiles in `<directory>/profiles.json`:
@@ -23,6 +25,8 @@ public final class ProfileStore {
     /// Sorted by name (`localizedStandardCompare`).
     public private(set) var profiles: [Profile] = []
     public private(set) var lastUsedProfileID: UUID?
+    /// True after a `load()` that failed before the old file was read or backed up.
+    private var loadFailed = false
 
     /// `~/Library/Application Support/MultiSpeakerSync`.
     public static func defaultDirectory() -> URL {
@@ -40,16 +44,22 @@ public final class ProfileStore {
     /// and `corruptedFileBackedUp` is thrown. Delay and volume are clamped in memory; the
     /// file is only rewritten by the next mutation.
     public func load() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        loadFailed = true
         profiles = []
         lastUsedProfileID = nil
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            loadFailed = false
+            return
+        }
         let data = try Data(contentsOf: fileURL)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let contents = try? decoder.decode(FileContents.self, from: data),
               contents.version <= Self.currentVersion else {
-            throw ProfileStoreError.corruptedFileBackedUp(try backUpCorruptedFile())
+            let backup = try backUpCorruptedFile()
+            loadFailed = false // the bad file is safe; starting empty is fine
+            throw ProfileStoreError.corruptedFileBackedUp(backup)
         }
         profiles = contents.profiles.map { profile in
             var profile = profile
@@ -58,10 +68,12 @@ public final class ProfileStore {
         }
         sortProfiles()
         lastUsedProfileID = contents.lastUsedProfileID
+        loadFailed = false
     }
 
     @discardableResult
     public func upsert(name: String, outputs: [OutputSettings]) throws -> Profile {
+        try requireAvailable()
         let trimmed = try Self.validated(name)
         let previous = (profiles, lastUsedProfileID)
         let profile: Profile
@@ -80,8 +92,12 @@ public final class ProfileStore {
     }
 
     public func rename(id: UUID, to name: String) throws {
+        try requireAvailable()
         let trimmed = try Self.validated(name)
         guard let i = profiles.firstIndex(where: { $0.id == id }) else { throw ProfileStoreError.notFound }
+        if profiles.contains(where: { $0.id != id && Self.sameName($0.name, trimmed) }) {
+            throw ProfileStoreError.invalidName
+        }
         let previous = (profiles, lastUsedProfileID)
         profiles[i].name = trimmed
         profiles[i].updatedAt = Date()
@@ -90,6 +106,7 @@ public final class ProfileStore {
     }
 
     public func delete(id: UUID) throws {
+        try requireAvailable()
         guard profiles.contains(where: { $0.id == id }) else { throw ProfileStoreError.notFound }
         let previous = (profiles, lastUsedProfileID)
         profiles.removeAll { $0.id == id }
@@ -98,6 +115,7 @@ public final class ProfileStore {
     }
 
     public func markUsed(id: UUID?) throws {
+        try requireAvailable()
         if let id, !profiles.contains(where: { $0.id == id }) { throw ProfileStoreError.notFound }
         let previous = (profiles, lastUsedProfileID)
         lastUsedProfileID = id
@@ -105,6 +123,10 @@ public final class ProfileStore {
     }
 
     // MARK: - Private
+
+    private func requireAvailable() throws {
+        if loadFailed { throw ProfileStoreError.storeUnavailable }
+    }
 
     private static func validated(_ name: String) throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)

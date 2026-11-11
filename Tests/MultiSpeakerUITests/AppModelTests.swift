@@ -681,4 +681,15 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.alerts.first?.kind, .profileFileCorrupted)
         XCTAssertTrue(model.profiles.isEmpty)
     }
+
+    func testSaveProfileFailsWhenStoreUnavailable() throws {
+        let store = makeStore()
+        try FileManager.default.createDirectory(at: store.directory.appendingPathComponent("profiles.json"),
+                                                withIntermediateDirectories: true)
+        let (model, _) = makeModel(store: store)
+        XCTAssertThrowsError(try model.saveProfile(named: "A")) {
+            XCTAssertEqual($0 as? ProfileStoreError, .storeUnavailable)
+        }
+        XCTAssertNil(model.currentProfileID)
+    }
 }

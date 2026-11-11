@@ -152,4 +152,36 @@ final class ProfileStoreTests: XCTestCase {
         try store.upsert(name: "Cena", outputs: [])
         XCTAssertEqual(store.profiles.map(\.name), ["Cena", "Festa 2", "Festa 10"])
     }
+
+    func testUnreadableFileBlocksWrites() throws {
+        // A directory named profiles.json cannot be read as a file.
+        try FileManager.default.createDirectory(at: fileURL, withIntermediateDirectories: true)
+        let marker = fileURL.appendingPathComponent("keep.txt")
+        try "x".write(to: marker, atomically: true, encoding: .utf8)
+        let store = ProfileStore(directory: directory)
+        XCTAssertThrowsError(try store.load()) {
+            if case ProfileStoreError.corruptedFileBackedUp = $0 { XCTFail("must not be a corruption") }
+        }
+        XCTAssertThrowsError(try store.upsert(name: "A", outputs: [])) {
+            XCTAssertEqual($0 as? ProfileStoreError, .storeUnavailable)
+        }
+        XCTAssertThrowsError(try store.markUsed(id: nil)) {
+            XCTAssertEqual($0 as? ProfileStoreError, .storeUnavailable)
+        }
+        var isDir: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir))
+        XCTAssertTrue(isDir.boolValue)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testRenameClashWithOtherProfileRejected() throws {
+        let store = ProfileStore(directory: directory)
+        try store.upsert(name: "Festa", outputs: [])
+        let b = try store.upsert(name: "Cena", outputs: [])
+        XCTAssertThrowsError(try store.rename(id: b.id, to: "  FESTA ")) {
+            XCTAssertEqual($0 as? ProfileStoreError, .invalidName)
+        }
+        try store.rename(id: b.id, to: "CENA") // same profile, case change is fine
+        XCTAssertEqual(store.profiles.map(\.name), ["CENA", "Festa"])
+    }
 }

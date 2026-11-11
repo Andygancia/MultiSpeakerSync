@@ -320,7 +320,7 @@ public final class AppModel {
         let profile = try store.upsert(name: name, outputs: settings)
         profiles = store.profiles
         currentProfileID = profile.id
-        try store.markUsed(id: profile.id)
+        try? store.markUsed(id: profile.id) // the profile is saved; remembering it is best effort
     }
 
     /// Deselects every speaker, then selects the profile's ones with their settings. A saved
