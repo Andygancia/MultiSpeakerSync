@@ -26,22 +26,23 @@ public final class AudioEngine {
 
     public private(set) var isRunning = false
     /// Capture device's nominal rate, or `generatorSampleRate` for the generator.
-    /// Pipelines are created at this rate: add outputs after `start`.
+    /// Pipelines are created at this rate; outputs added while stopped are re-created
+    /// at the capture rate by `start` if it differs.
     public private(set) var inputSampleRate: Double = AudioEngine.generatorSampleRate
 
     /// Atomic flag read by the capture thread; `.testClick` replaces the input with clicks.
     public var source: Source {
-        get { capture.clickActive.load() ? .testClick : .capture }
-        set { capture.clickActive.store(newValue == .testClick) }
+        get { fanOut.clickActive.load() ? .testClick : .capture }
+        set { fanOut.clickActive.store(newValue == .testClick) }
     }
 
     public var clickIntervalMs: Double {
-        get { Double(capture.clickIntervalMs.load()) }
-        set { capture.clickIntervalMs.store(Float(newValue)) }
+        get { Double(fanOut.clickIntervalMs.load()) }
+        set { fanOut.clickIntervalMs.store(Float(newValue)) }
     }
 
     private let system: AudioSystem
-    private let capture = CaptureState()
+    private let fanOut = FanOut()
     private var captureHandle: IOHandle?
     /// Control-thread bookkeeping only; never read from callbacks.
     private var outputs: [String: OutputEntry] = [:]
@@ -65,9 +66,10 @@ public final class AudioEngine {
                 rate = device.nominalSampleRate
             }
         }
-        // Capture is not running, so the capture-thread state may be touched here.
-        capture.prepare(sampleRate: rate)
-        let state = capture
+        inputSampleRate = rate
+        try recreateOutputs(atInputRate: rate)
+        // Fresh per-run state, so a late callback from a previous run cannot race it.
+        let state = CaptureState(fanOut: fanOut, sampleRate: rate)
         let callback: InputCallback = { data, frames, channels in
             state.process(data, frames: frames, channels: channels)
         }
@@ -76,8 +78,21 @@ public final class AudioEngine {
         } else {
             captureHandle = try system.startGenerator(sampleRate: Self.generatorSampleRate, callback: callback)
         }
-        inputSampleRate = rate
         isRunning = true
+    }
+
+    /// Outputs added while stopped were built for the previous input rate: tear them down
+    /// and re-add them (same uid and output rate) keeping delay, volume and mute.
+    private func recreateOutputs(atInputRate rate: Double) throws {
+        let stale = outputs.values.filter { $0.pipeline.inputSampleRate != rate }
+        for entry in stale {
+            let old = entry.pipeline
+            removeOutput(uid: old.deviceUID)
+            let pipeline = try addOutput(uid: old.deviceUID, outputSampleRate: old.outputSampleRate)
+            pipeline.delayMs = old.delayMs
+            pipeline.volume = old.volume
+            pipeline.isMuted = old.isMuted
+        }
     }
 
     /// Stops capture and every output; the caller re-adds outputs after the next `start`.
@@ -104,7 +119,7 @@ public final class AudioEngine {
         let pipeline = OutputPipeline(deviceUID: uid, inputSampleRate: inputSampleRate,
                                       outputSampleRate: outputSampleRate)
         let retained = Unmanaged.passRetained(pipeline)
-        capture.publish(retained, in: slot)
+        fanOut.publish(retained, in: slot)
         do {
             let handle = try system.startOutput(uid: uid) { [pipeline] dst, frames, channels in
                 pipeline.render(into: dst, frames: frames, channels: channels)
@@ -112,7 +127,7 @@ public final class AudioEngine {
             outputs[uid] = OutputEntry(slot: slot, handle: handle, pipeline: pipeline, retained: retained)
             return pipeline
         } catch {
-            capture.clear(slot: slot)
+            fanOut.clear(slot: slot)
             Self.releaseLater(retained)
             throw error
         }
@@ -120,7 +135,7 @@ public final class AudioEngine {
 
     public func removeOutput(uid: String) {
         guard let entry = outputs.removeValue(forKey: uid) else { return }
-        capture.clear(slot: entry.slot)
+        fanOut.clear(slot: entry.slot)
         system.stop(entry.handle)
         Self.releaseLater(entry.retained)
     }
@@ -131,7 +146,7 @@ public final class AudioEngine {
 
     /// Highest absolute input sample (stereo-converted) since the previous call; resets to 0.
     public func readInputPeak() -> Float {
-        capture.inputPeak.exchange(0)
+        fanOut.inputPeak.exchange(0)
     }
 
     private static func releaseLater(_ retained: Unmanaged<OutputPipeline>) {
@@ -148,39 +163,24 @@ private struct OutputEntry {
     let retained: Unmanaged<OutputPipeline>
 }
 
-/// Everything the capture callback touches, preallocated. Kept apart from the engine so
-/// the callback (owned by the audio system) does not retain the engine.
-private final class CaptureState: @unchecked Sendable {
+/// Engine-lifetime state shared between the control thread and every capture run:
+/// the fan-out slots and the atomics. Lock-free on both sides.
+private final class FanOut: @unchecked Sendable {
     let clickActive = RTAtomicBool(false)
     let clickIntervalMs = RTAtomicFloat(1_000)
     let inputPeak = RTAtomicFloat(0)
-
-    private let slots: UnsafeMutablePointer<rt_atomic_i64>
-    private let stereo: UnsafeMutablePointer<Float>
-    // Capture-thread state (touched by the control thread only while capture is stopped).
-    private var click = ClickGenerator(sampleRate: AudioEngine.generatorSampleRate)
-    private var wasClicking = false
+    let slots: UnsafeMutablePointer<rt_atomic_i64>
 
     init() {
         slots = .allocate(capacity: EngineConfig.maxOutputs)
         slots.initialize(repeating: rt_atomic_i64(), count: EngineConfig.maxOutputs)
         for i in 0..<EngineConfig.maxOutputs { rt_i64_store(slots + i, 0) }
-        let count = EngineConfig.maxIOFrames * 2
-        stereo = .allocate(capacity: count)
-        stereo.initialize(repeating: 0, count: count)
     }
 
     /// Published retains are dropped by `AudioEngine.stop()` (via `removeOutput`) before this runs.
     deinit {
         slots.deinitialize(count: EngineConfig.maxOutputs)
         slots.deallocate()
-        stereo.deallocate()
-    }
-
-    /// Control thread, capture stopped.
-    func prepare(sampleRate: Double) {
-        click = ClickGenerator(sampleRate: sampleRate, intervalMs: Double(clickIntervalMs.load()))
-        wasClicking = false
     }
 
     /// Control thread. The slot takes over `retained`; the engine releases it after `clear`.
@@ -191,6 +191,36 @@ private final class CaptureState: @unchecked Sendable {
     /// Control thread. Empties the slot; does not release (see `AudioEngine.releaseLater`).
     func clear(slot: Int) {
         rt_i64_store(slots + slot, 0)
+    }
+}
+
+/// Per-run capture state, created by `start` and preallocated: the capture callback
+/// (owned by the audio system) captures this, never the engine. After construction
+/// only the capture thread touches its mutable fields.
+private final class CaptureState: @unchecked Sendable {
+    private let fanOut: FanOut
+    private let slots: UnsafeMutablePointer<rt_atomic_i64>
+    private let clickActive: RTAtomicBool
+    private let clickIntervalMs: RTAtomicFloat
+    private let inputPeak: RTAtomicFloat
+    private let stereo: UnsafeMutablePointer<Float>
+    private var click: ClickGenerator
+    private var wasClicking = false
+
+    init(fanOut: FanOut, sampleRate: Double) {
+        self.fanOut = fanOut
+        slots = fanOut.slots
+        clickActive = fanOut.clickActive
+        clickIntervalMs = fanOut.clickIntervalMs
+        inputPeak = fanOut.inputPeak
+        click = ClickGenerator(sampleRate: sampleRate, intervalMs: Double(fanOut.clickIntervalMs.load()))
+        let count = EngineConfig.maxIOFrames * 2
+        stereo = .allocate(capacity: count)
+        stereo.initialize(repeating: 0, count: count)
+    }
+
+    deinit {
+        stereo.deallocate()
     }
 
     /// Capture thread: convert to stereo (or replace with clicks), meter, fan out.

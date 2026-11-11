@@ -118,4 +118,38 @@ final class AudioEngineTests: XCTestCase {
             XCTAssertEqual(Double(onsets[k] - onsets[k - 1]), 48_000, accuracy: 48)
         }
     }
+
+    func testOutputsAddedBeforeStartAdoptCaptureRate() throws {
+        let blackHole = AudioDeviceInfo.fake(uid: capture, name: "BlackHole 2ch", transport: .virtual,
+                                             in: 2, rate: 44_100)
+        let jbl = AudioDeviceInfo.fake(uid: "sim.jbl", name: "JBL", transport: .bluetooth, rate: 48_000)
+        let sim = SimulatedAudioSystem(clock: .manual, devices: [blackHole, jbl])
+        sim.inputSignal = { frame in
+            let s = Float(0.5 * sin(2 * Double.pi * 440 * Double(frame) / 44_100))
+            return (s, s)
+        }
+        let engine = AudioEngine(system: sim)
+        let early = try engine.addOutput(uid: "sim.jbl", outputSampleRate: 48_000)
+        early.delayMs = 120
+        early.volume = 0.4
+        early.isMuted = true
+
+        try engine.start(captureUID: capture)
+        XCTAssertEqual(engine.inputSampleRate, 44_100)
+        let pipeline = try XCTUnwrap(engine.pipeline(for: "sim.jbl"))
+        XCTAssertEqual(pipeline.inputSampleRate, 44_100)
+        XCTAssertEqual(pipeline.outputSampleRate, 48_000)
+        XCTAssertEqual(pipeline.delayMs, 120, accuracy: 0.001)
+        XCTAssertEqual(pipeline.volume, 0.4, accuracy: 0.0001)
+        XCTAssertTrue(pipeline.isMuted)
+
+        pipeline.isMuted = false
+        sim.advance(seconds: 2)
+        let lastSecond = Array(left(sim.recordedOutput(uid: "sim.jbl")).suffix(48_000))
+        var crossings = 0
+        for i in 1..<lastSecond.count where lastSecond[i - 1] < 0 && lastSecond[i] >= 0 {
+            crossings += 1
+        }
+        XCTAssertEqual(Double(crossings), 440, accuracy: 2)
+    }
 }
