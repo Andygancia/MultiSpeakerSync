@@ -88,6 +88,9 @@ private struct DelayField: View {
     }
 
     private func apply() {
+        // Unedited (focus loss without an edit, or after Return): no commit, so a fractional
+        // stored value is not rounded and Return + focus loss do not commit twice.
+        guard text != Self.format(delayMs) else { return }
         let typed = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
         guard let value = Double(typed), value.isFinite else {
             text = Self.format(delayMs)

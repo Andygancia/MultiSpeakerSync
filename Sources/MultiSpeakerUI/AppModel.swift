@@ -41,6 +41,10 @@ public final class AppModel {
     @ObservationIgnored private var publishedUID: String?
     @ObservationIgnored private var stopRequestedWhileStarting = false
     @ObservationIgnored private var restartRequestedWhileStarting = false
+    /// Devices that sent `deviceDied`. One still listed by `devices()` stays disconnected
+    /// until a listing without it (`seenAbsentUIDs`) proves it went away and came back.
+    @ObservationIgnored private var deadUIDs: Set<String> = []
+    @ObservationIgnored private var seenAbsentUIDs: Set<String> = []
     /// Last default output seen, to tell whether a change moved sound away from the published output.
     @ObservationIgnored private var defaultOutputUID: String?
     /// Monotonic clock (seconds) for the level meters' decay.
@@ -154,7 +158,7 @@ public final class AppModel {
         if selected {
             if case .unsupported(let issue) = status(forDevice: device(uid)) {
                 outputs[i].status = .unsupported(issue)
-                enqueue(.unsupportedFormat(uid: uid, name: outputs[i].name, issue: issue))
+                enqueueReplacingDeviceAlerts(.unsupportedFormat(uid: uid, name: outputs[i].name, issue: issue), uid: uid)
                 return
             }
             if isRunning { attachPipeline(uid) }
@@ -187,7 +191,7 @@ public final class AppModel {
 
     /// Creates the row's pipeline with the row's current values. Requires a running engine.
     private func attachPipeline(_ uid: String) {
-        guard isRunning, let i = index(of: uid), let info = device(uid),
+        guard isRunning, !deadUIDs.contains(uid), let i = index(of: uid), let info = device(uid),
               FormatValidator.validateOutput(info) == nil else { return }
         do {
             let pipeline = try engine.addOutput(uid: uid, outputSampleRate: info.nominalSampleRate)
@@ -231,6 +235,13 @@ public final class AppModel {
     private func enqueue(_ alert: AppAlert) {
         guard !alerts.contains(where: { $0.kind == alert.kind }) else { return }
         alerts.append(alert)
+    }
+
+    /// Queues a device-state alert after dropping a stale `deviceReconnected` for the same
+    /// device, so the banner never says "di nuovo collegata" for a device that is not.
+    private func enqueueReplacingDeviceAlerts(_ alert: AppAlert, uid: String) {
+        alerts.removeAll { $0.kind == .deviceReconnected(uid: uid) }
+        enqueue(alert)
     }
 
     private func remove(_ alert: AppAlert) {
@@ -292,11 +303,13 @@ public final class AppModel {
             }
         case .deviceDied(let uid):
             idleEngine?.removeOutput(uid: uid)
+            deadUIDs.insert(uid)
+            seenAbsentUIDs.remove(uid)
             guard let i = index(of: uid) else { return }
             outputs[i].status = .disconnected
             outputs[i].level = 0
             if outputs[i].isSelected {
-                enqueue(.deviceDisconnected(uid: uid, name: outputs[i].name))
+                enqueueReplacingDeviceAlerts(.deviceDisconnected(uid: uid, name: outputs[i].name), uid: uid)
             }
         }
     }
@@ -312,6 +325,7 @@ public final class AppModel {
             }
             return
         }
+        guard !deadUIDs.contains(uid) else { return }
         guard let i = index(of: uid), let info = device(uid) else {
             refreshAll()
             return
@@ -322,7 +336,8 @@ public final class AppModel {
             outputs[i].level = 0
             outputs[i].status = .unsupported(issue)
             if outputs[i].isSelected {
-                enqueue(.unsupportedFormat(uid: uid, name: outputs[i].name, issue: issue))
+                enqueueReplacingDeviceAlerts(.unsupportedFormat(uid: uid, name: outputs[i].name, issue: issue),
+                                             uid: uid)
             }
             return
         }
@@ -365,6 +380,16 @@ public final class AppModel {
         var internalUIDs = virtualDevice.internalUIDs(in: devices)
         if let publishedUID { internalUIDs.insert(publishedUID) }
         let candidates = FormatValidator.outputCandidates(devices, internalUIDs: internalUIDs)
+        let present = Set(devices.map(\.uid))
+        for uid in deadUIDs {
+            if !present.contains(uid) {
+                seenAbsentUIDs.insert(uid)
+            } else if seenAbsentUIDs.contains(uid) {
+                // Gone and back: a new device instance.
+                deadUIDs.remove(uid)
+                seenAbsentUIDs.remove(uid)
+            }
+        }
         var returned: [String] = []
         var rows: [OutputRow] = candidates.map { info in
             let previous = outputs.first { $0.uid == info.uid }
@@ -374,6 +399,11 @@ public final class AppModel {
             row.name = info.name
             row.transport = info.transport
             row.sampleRate = info.nominalSampleRate
+            if deadUIDs.contains(info.uid) {
+                row.status = .disconnected
+                row.level = 0
+                return row
+            }
             row.status = idleEngine?.pipeline(for: info.uid) != nil ? .active : status(forDevice: info)
             if row.isSelected, previous?.status == .disconnected { returned.append(info.uid) }
             return row
@@ -383,7 +413,7 @@ public final class AppModel {
             idleEngine?.removeOutput(uid: row.uid)
             if row.status == .active {
                 // Vanished without a `deviceDied` first.
-                enqueue(.deviceDisconnected(uid: row.uid, name: row.name))
+                enqueueReplacingDeviceAlerts(.deviceDisconnected(uid: row.uid, name: row.name), uid: row.uid)
             }
             row.status = .disconnected
             row.level = 0
@@ -400,7 +430,7 @@ public final class AppModel {
             case .active:
                 enqueue(.deviceReconnected(uid: uid, name: row.name))
             case .unsupported(let issue):
-                enqueue(.unsupportedFormat(uid: uid, name: row.name, issue: issue))
+                enqueueReplacingDeviceAlerts(.unsupportedFormat(uid: uid, name: row.name, issue: issue), uid: uid)
             default:
                 break
             }

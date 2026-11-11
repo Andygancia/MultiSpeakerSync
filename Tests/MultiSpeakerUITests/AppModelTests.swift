@@ -303,6 +303,57 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.alerts.contains { $0.kind == .deviceDisconnected(uid: "sim.jbl") })
     }
 
+    func testRepeatedDisconnectShowsDisconnectedBanner() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.boom", true)
+        await model.start()
+        sim.simulateDisconnect(uid: "sim.boom")
+        sim.simulateReconnect(uid: "sim.boom")
+        sim.simulateDisconnect(uid: "sim.boom")
+        XCTAssertEqual(try row(model, "sim.boom").status, .disconnected)
+        XCTAssertEqual(model.alerts.first?.kind, .deviceDisconnected(uid: "sim.boom"))
+        XCTAssertFalse(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.boom") })
+    }
+
+    func testUnsupportedRateClearsReconnectedAlert() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        sim.simulateDisconnect(uid: "sim.jbl")
+        sim.simulateReconnect(uid: "sim.jbl")
+        sim.simulateSampleRate(16_000, for: "sim.jbl")
+        XCTAssertEqual(model.alerts.first?.kind, .unsupportedFormat(uid: "sim.jbl"))
+        XCTAssertFalse(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.jbl") })
+    }
+
+    func testDeadButStillListedDeviceIsNotReattached() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setSelected("sim.boom", true)
+        model.setDelay("sim.boom", ms: 340)
+        model.setVolume("sim.boom", 0.6)
+        await model.start()
+        // The HAL reports the death before the device leaves the list.
+        sim.eventHandler?(.deviceDied(uid: "sim.boom"))
+        sim.eventHandler?(.devicesChanged)
+        XCTAssertEqual(try row(model, "sim.boom").status, .disconnected)
+        XCTAssertNil(model.engine.pipeline(for: "sim.boom"))
+        XCTAssertTrue(model.alerts.contains { $0.kind == .deviceDisconnected(uid: "sim.boom") })
+        XCTAssertFalse(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.boom") })
+        sim.simulateSampleRate(48_000, for: "sim.boom")
+        XCTAssertNil(model.engine.pipeline(for: "sim.boom"))
+        XCTAssertEqual(try row(model, "sim.boom").status, .disconnected)
+
+        sim.simulateDisconnect(uid: "sim.boom")
+        sim.simulateReconnect(uid: "sim.boom")
+        XCTAssertEqual(try row(model, "sim.boom").status, .active)
+        let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.boom"))
+        XCTAssertEqual(pipeline.delayMs, 340, accuracy: 0.001)
+        XCTAssertEqual(pipeline.volume, 0.6)
+        XCTAssertTrue(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.boom") })
+        XCTAssertFalse(model.alerts.contains { $0.kind == .deviceDisconnected(uid: "sim.boom") })
+    }
+
     func testSampleRateChangeRecreatesPipeline() async throws {
         let (model, sim) = makeModel()
         model.setSelected("sim.jbl", true)
