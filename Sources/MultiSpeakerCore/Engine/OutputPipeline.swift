@@ -151,6 +151,9 @@ public final class OutputPipeline: @unchecked Sendable {
             primed = true
             resampler.reset()
             drift.reset()
+            // Silent blocks skip the gain stage, so start the ramp from the current
+            // setting rather than a stale gain (no burst on a muted output).
+            previousGain = mutedStore.load() ? 0 : volumeStore.load()
             ratio = nominalRatio
         }
 

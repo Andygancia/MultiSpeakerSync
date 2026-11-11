@@ -158,6 +158,18 @@ final class OutputPipelineTests: XCTestCase {
         XCTAssertEqual(p.underrunCount, underrunsAt30)
     }
 
+    func testMutedBeforeStartNeverEmitsAudio() {
+        let muted = OutputPipeline(deviceUID: "mb", inputSampleRate: 48_000, outputSampleRate: 48_000)
+        muted.isMuted = true
+        let outMuted = drive(muted, seconds: 1, inRate: 48_000, outRate: 48_000, input: sine(1_000, rate: 48_000))
+        XCTAssertTrue(outMuted.allSatisfy { $0 == 0 })
+
+        let half = OutputPipeline(deviceUID: "hb", inputSampleRate: 48_000, outputSampleRate: 48_000)
+        half.volume = 0.5
+        let outHalf = drive(half, seconds: 1, inRate: 48_000, outRate: 48_000, input: sine(1_000, rate: 48_000))
+        XCTAssertLessThanOrEqual(outHalf.map { abs($0) }.max() ?? 0, 0.5 + 1e-3)
+    }
+
     func testPeakMeterReportsAndResets() {
         let p = OutputPipeline(deviceUID: "pk", inputSampleRate: 48_000, outputSampleRate: 48_000)
         drive(p, seconds: 1, inRate: 48_000, outRate: 48_000, collect: false) { $0 == 1_000 ? (0.8, 0.8) : (0, 0) }
