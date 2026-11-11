@@ -1,0 +1,20 @@
+// swift-tools-version:6.0
+import PackageDescription
+
+let package = Package(
+    name: "MultiSpeakerSync",
+    platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "MultiSpeakerCore", targets: ["MultiSpeakerCore"]),
+        .library(name: "MultiSpeakerUI", targets: ["MultiSpeakerUI"]),
+        .executable(name: "MultiSpeakerSyncApp", targets: ["MultiSpeakerSyncApp"]),
+    ],
+    targets: [
+        .target(name: "RTAtomics"),
+        .target(name: "MultiSpeakerCore", dependencies: ["RTAtomics"]),
+        .target(name: "MultiSpeakerUI", dependencies: ["MultiSpeakerCore"]),
+        .executableTarget(name: "MultiSpeakerSyncApp", dependencies: ["MultiSpeakerUI"]),
+        .testTarget(name: "MultiSpeakerCoreTests", dependencies: ["MultiSpeakerCore"]),
+    ],
+    swiftLanguageModes: [.v5]
+)
