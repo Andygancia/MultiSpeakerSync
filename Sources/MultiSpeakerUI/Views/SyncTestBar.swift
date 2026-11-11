@@ -5,6 +5,8 @@ import MultiSpeakerCore
 /// suggested delays and a nudge row (−10/−1/+1/+10 ms) per active speaker.
 struct SyncTestBar: View {
     let model: AppModel
+    /// Opens the save-profile sheet (same as the toolbar menu).
+    let onSaveProfile: () -> Void
 
     private var activeRows: [OutputRow] {
         model.outputs.filter { $0.isSelected && $0.status == .active }
@@ -29,10 +31,7 @@ struct SyncTestBar: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                // Enabled by the profiles task.
-                Button("Salva nel profilo…") {}
-                    .disabled(true)
-                    .help("Disponibile con i profili")
+                Button("Salva nel profilo…", action: onSaveProfile)
             }
             ForEach(activeRows) { row in
                 HStack(spacing: 6) {

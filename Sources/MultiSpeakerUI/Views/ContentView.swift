@@ -5,6 +5,8 @@ import SwiftUI
 public struct ContentView: View {
     let model: AppModel
     @Binding var isSimulated: Bool
+    @State private var isSavingProfile = false
+    @State private var isConfirmingDelete = false
 
     public init(model: AppModel, isSimulated: Binding<Bool>) {
         self.model = model
@@ -21,7 +23,7 @@ public struct ContentView: View {
                 .padding([.horizontal, .top], 12)
             }
             if model.isSyncTestActive {
-                SyncTestBar(model: model)
+                SyncTestBar(model: model, onSaveProfile: { isSavingProfile = true })
                 Divider()
             }
             List(model.outputs) { row in
@@ -35,6 +37,16 @@ public struct ContentView: View {
             TimelineView(.periodic(from: .now, by: 0.05)) { context in
                 Color.clear.onChange(of: context.date) { _, _ in model.refreshLevels() }
             }
+        }
+        .sheet(isPresented: $isSavingProfile) { SaveProfileSheet(model: model) }
+        .confirmationDialog(
+            "Eliminare il profilo «\(model.currentProfile?.name ?? "")»?",
+            isPresented: $isConfirmingDelete, titleVisibility: .visible
+        ) {
+            Button("Elimina", role: .destructive) {
+                if let id = model.currentProfileID { model.deleteProfile(id: id) }
+            }
+            Button("Annulla", role: .cancel) {}
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -50,6 +62,9 @@ public struct ContentView: View {
                 LevelMeterView(level: model.inputLevel)
                     .frame(width: 80)
                     .help("Livello dell'audio ricevuto")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                ProfileMenu(model: model, isSaving: $isSavingProfile, isConfirmingDelete: $isConfirmingDelete)
             }
             ToolbarItem(placement: .primaryAction) {
                 Toggle(isOn: Binding(get: { model.isSyncTestActive },

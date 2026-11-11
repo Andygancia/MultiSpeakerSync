@@ -1,0 +1,73 @@
+import SwiftUI
+import MultiSpeakerCore
+
+/// Toolbar menu: the saved profiles (choosing one applies it), "Salva profilo…" and
+/// "Elimina profilo corrente". The save sheet and the delete confirmation are presented
+/// by `ContentView`, which owns the two flags.
+struct ProfileMenu: View {
+    let model: AppModel
+    @Binding var isSaving: Bool
+    @Binding var isConfirmingDelete: Bool
+
+    var body: some View {
+        Menu {
+            ForEach(model.profiles) { profile in
+                Button {
+                    model.applyProfile(id: profile.id)
+                } label: {
+                    if profile.id == model.currentProfileID {
+                        Label(profile.name, systemImage: "checkmark")
+                    } else {
+                        Text(profile.name)
+                    }
+                }
+            }
+            Divider()
+            Button("Salva profilo…") { isSaving = true }
+            Button("Elimina profilo corrente") { isConfirmingDelete = true }
+                .disabled(model.currentProfileID == nil)
+        } label: {
+            Label(model.currentProfile?.name ?? "Profili", systemImage: "person.crop.rectangle.stack")
+        }
+    }
+}
+
+/// Asks for a name and saves the selected speakers as a profile.
+struct SaveProfileSheet: View {
+    let model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Salva profilo").font(.headline)
+            TextField("Festa soggiorno", text: $name)
+                .onSubmit(save)
+            if let errorMessage {
+                Text(errorMessage).font(.callout).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Annulla", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Salva", action: save)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+        .onAppear { name = model.currentProfile?.name ?? "" }
+    }
+
+    private func save() {
+        do {
+            try model.saveProfile(named: name)
+            dismiss()
+        } catch ProfileStoreError.invalidName {
+            errorMessage = "Inserisci un nome."
+        } catch {
+            errorMessage = "Impossibile salvare il profilo: \(error.localizedDescription)"
+        }
+    }
+}

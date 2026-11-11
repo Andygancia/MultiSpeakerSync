@@ -35,6 +35,11 @@ public final class AppModel {
     public private(set) var inputLevel: Float = 0
     /// True while the periodic click replaces the capture (see `setSyncTest`).
     public private(set) var isSyncTestActive = false
+    /// Saved profiles, sorted by name.
+    public private(set) var profiles: [Profile] = []
+    /// The profile last applied or saved; cleared when it is deleted.
+    public private(set) var currentProfileID: UUID?
+    public var currentProfile: Profile? { profiles.first { $0.id == currentProfileID } }
     /// Click period of the sync test, 500…2000 ms.
     public var clickIntervalMs: Double = 1_000 {
         didSet {
@@ -82,18 +87,22 @@ public final class AppModel {
         }
         defaultOutputUID = system.defaultOutputUID()
         refreshAll()
+        loadProfiles()
     }
 
     public static func live() -> AppModel {
         let system = CoreAudioSystem()
         return AppModel(system: system, virtualDevice: BlackHoleVirtualDevice(system: system),
-                        profileStore: nil, isSimulated: false)
+                        profileStore: ProfileStore(directory: ProfileStore.defaultDirectory()),
+                        isSimulated: false)
     }
 
     public static func simulated() -> AppModel {
         let system = SimulatedAudioSystem(clock: .realtime)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MultiSpeakerSync-sim-\(UUID().uuidString)", isDirectory: true)
         return AppModel(system: system, virtualDevice: SimulatedVirtualDevice(system: system),
-                        profileStore: nil, isSimulated: true)
+                        profileStore: ProfileStore(directory: directory), isSimulated: true)
     }
 
     // MARK: - Start / stop
@@ -280,6 +289,65 @@ public final class AppModel {
             outputs[i].status = .available
             enqueue(.engineFailure(error))
         }
+    }
+
+    // MARK: - Profiles
+
+    /// Loads the store, then applies the last used profile if it still exists.
+    private func loadProfiles() {
+        guard let store = profileStore else { return }
+        do {
+            try store.load()
+        } catch ProfileStoreError.corruptedFileBackedUp(let backup) {
+            enqueue(.profileFileCorrupted(backup: backup))
+        } catch {
+            enqueue(.engineFailure(error))
+        }
+        profiles = store.profiles
+        if let id = store.lastUsedProfileID, profiles.contains(where: { $0.id == id }) {
+            applyProfile(id: id)
+        }
+    }
+
+    /// Saves the selected rows (including disconnected ones) under `name`, replacing a
+    /// profile with the same name, and makes it the current one.
+    public func saveProfile(named name: String) throws {
+        guard let store = profileStore else { return }
+        let settings = outputs.filter(\.isSelected).map {
+            OutputSettings(deviceUID: $0.uid, deviceName: $0.name, delayMs: $0.delayMs,
+                           volume: $0.volume, isMuted: $0.isMuted)
+        }
+        let profile = try store.upsert(name: name, outputs: settings)
+        profiles = store.profiles
+        currentProfileID = profile.id
+        try store.markUsed(id: profile.id)
+    }
+
+    /// Deselects every speaker, then selects the profile's ones with their settings. A saved
+    /// speaker that is not present becomes a `.disconnected` row that attaches when it returns.
+    public func applyProfile(id: UUID) {
+        guard let store = profileStore, let profile = profiles.first(where: { $0.id == id }) else { return }
+        for row in outputs where row.isSelected { setSelected(row.uid, false) }
+        refreshDevices() // drops unselected rows of speakers that are gone
+        for settings in profile.outputs {
+            if index(of: settings.deviceUID) == nil {
+                outputs.append(OutputRow(uid: settings.deviceUID, name: settings.deviceName, transport: .other,
+                                         status: .disconnected, sampleRate: 0))
+            }
+            setDelay(settings.deviceUID, ms: settings.delayMs)
+            setVolume(settings.deviceUID, settings.volume)
+            setMuted(settings.deviceUID, settings.isMuted)
+            setSelected(settings.deviceUID, true)
+        }
+        currentProfileID = id
+        do { try store.markUsed(id: id) } catch { enqueue(.engineFailure(error)) }
+    }
+
+    public func deleteProfile(id: UUID) {
+        guard let store = profileStore else { return }
+        do { try store.delete(id: id) } catch { enqueue(.engineFailure(error)) }
+        profiles = store.profiles
+        if currentProfileID == id { currentProfileID = nil }
     }
 
     // MARK: - Alerts

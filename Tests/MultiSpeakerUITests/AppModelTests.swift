@@ -538,4 +538,147 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(try row(model, "sim.boom").delayMs, 70)
         XCTAssertEqual(try row(model, "sim.megaboom").delayMs, 0)
     }
+
+    // MARK: - Profiles
+
+    private func makeStore() -> ProfileStore {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AppModelTests-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return ProfileStore(directory: dir)
+    }
+
+    private func makeModel(store: ProfileStore) -> (AppModel, SimulatedAudioSystem) {
+        let sim = SimulatedAudioSystem(clock: .manual)
+        let clock = self.clock
+        let model = AppModel(system: sim, virtualDevice: SimulatedVirtualDevice(system: sim),
+                             profileStore: store, isSimulated: true, now: { clock.now })
+        return (model, sim)
+    }
+
+    func testApplyProfileWithMissingDevice() throws {
+        let store = makeStore()
+        let profile = try store.upsert(name: "Festa", outputs: [
+            OutputSettings(deviceUID: "sim.jbl", deviceName: "JBL", delayMs: 30, volume: 1, isMuted: false),
+            OutputSettings(deviceUID: "uid.assente", deviceName: "UE BOOM vecchia", delayMs: 70, volume: 0.4, isMuted: true)])
+        let (model, _) = makeModel(store: store)
+        model.applyProfile(id: profile.id)
+        let jbl = try row(model, "sim.jbl")
+        XCTAssertTrue(jbl.isSelected)
+        XCTAssertEqual(jbl.delayMs, 30)
+        let missing = try row(model, "uid.assente")
+        XCTAssertEqual(missing.status, .disconnected)
+        XCTAssertTrue(missing.isSelected)
+        XCTAssertEqual(missing.name, "UE BOOM vecchia")
+        XCTAssertEqual(missing.delayMs, 70)
+        XCTAssertEqual(missing.volume, 0.4)
+        XCTAssertTrue(missing.isMuted)
+        XCTAssertEqual(model.currentProfileID, profile.id)
+        XCTAssertEqual(store.lastUsedProfileID, profile.id)
+    }
+
+    func testApplyProfileDeselectsOthersAndAttachesWhileRunning() async throws {
+        let store = makeStore()
+        let profile = try store.upsert(name: "Solo boom", outputs: [
+            OutputSettings(deviceUID: "sim.boom", deviceName: "UE BOOM", delayMs: 50, volume: 0.5, isMuted: false)])
+        let (model, _) = makeModel(store: store)
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        XCTAssertEqual(try row(model, "sim.jbl").status, .active)
+        model.applyProfile(id: profile.id)
+        XCTAssertFalse(try row(model, "sim.jbl").isSelected)
+        XCTAssertEqual(try row(model, "sim.jbl").status, .available)
+        XCTAssertEqual(try row(model, "sim.boom").status, .active)
+        XCTAssertEqual(try row(model, "sim.boom").delayMs, 50)
+        XCTAssertEqual(try row(model, "sim.boom").volume, 0.5)
+        model.stop()
+    }
+
+    func testProfileMissingDeviceReattachesWhenItReturns() async throws {
+        let store = makeStore()
+        let profile = try store.upsert(name: "P", outputs: [
+            OutputSettings(deviceUID: "sim.boom", deviceName: "UE BOOM", delayMs: 70, volume: 1, isMuted: false)])
+        let (model, sim) = makeModel(store: store)
+        sim.simulateDisconnect(uid: "sim.boom")
+        model.applyProfile(id: profile.id)
+        await model.start()
+        XCTAssertEqual(try row(model, "sim.boom").status, .disconnected)
+        sim.simulateReconnect(uid: "sim.boom")
+        XCTAssertEqual(try row(model, "sim.boom").status, .active)
+        XCTAssertEqual(try row(model, "sim.boom").delayMs, 70)
+        model.stop()
+    }
+
+    func testSaveProfileCapturesSelectedRows() throws {
+        let store = makeStore()
+        let (model, _) = makeModel(store: store)
+        model.setSelected("sim.jbl", true)
+        model.setDelay("sim.jbl", ms: 30)
+        model.setSelected("sim.megaboom", true)
+        model.setMuted("sim.megaboom", true)
+        try model.saveProfile(named: "Test")
+        let outputs = try XCTUnwrap(store.profiles.first).outputs
+        XCTAssertEqual(outputs.count, 2)
+        let jbl = try XCTUnwrap(outputs.first { $0.deviceUID == "sim.jbl" })
+        XCTAssertEqual(jbl.delayMs, 30)
+        XCTAssertFalse(jbl.isMuted)
+        let mega = try XCTUnwrap(outputs.first { $0.deviceUID == "sim.megaboom" })
+        XCTAssertTrue(mega.isMuted)
+        XCTAssertEqual(model.profiles.map(\.name), ["Test"])
+        XCTAssertEqual(model.currentProfileID, store.profiles[0].id)
+        XCTAssertEqual(store.lastUsedProfileID, store.profiles[0].id)
+    }
+
+    func testSaveProfileIncludesDisconnectedSelectedRows() throws {
+        let store = makeStore()
+        let (model, sim) = makeModel(store: store)
+        model.setSelected("sim.boom", true)
+        model.setDelay("sim.boom", ms: 70)
+        sim.simulateDisconnect(uid: "sim.boom")
+        try model.saveProfile(named: "Con assente")
+        let saved = try XCTUnwrap(store.profiles.first?.outputs.first)
+        XCTAssertEqual(saved.deviceUID, "sim.boom")
+        XCTAssertEqual(saved.delayMs, 70)
+        XCTAssertFalse(saved.deviceName.isEmpty)
+    }
+
+    func testSaveProfileRejectsEmptyName() {
+        let (model, _) = makeModel(store: makeStore())
+        XCTAssertThrowsError(try model.saveProfile(named: "  ")) {
+            XCTAssertEqual($0 as? ProfileStoreError, .invalidName)
+        }
+        XCTAssertNil(model.currentProfileID)
+    }
+
+    func testDeleteProfileClearsCurrent() throws {
+        let store = makeStore()
+        let (model, _) = makeModel(store: store)
+        try model.saveProfile(named: "A")
+        let id = try XCTUnwrap(model.currentProfileID)
+        model.deleteProfile(id: id)
+        XCTAssertNil(model.currentProfileID)
+        XCTAssertTrue(model.profiles.isEmpty)
+        XCTAssertTrue(store.profiles.isEmpty)
+    }
+
+    func testLastUsedProfileAppliedAtInit() throws {
+        let store = makeStore()
+        let profile = try store.upsert(name: "P", outputs: [
+            OutputSettings(deviceUID: "sim.jbl", deviceName: "JBL", delayMs: 40, volume: 1, isMuted: false)])
+        try store.markUsed(id: profile.id)
+        let reopened = ProfileStore(directory: store.directory)
+        let (model, _) = makeModel(store: reopened)
+        XCTAssertEqual(model.currentProfileID, profile.id)
+        XCTAssertEqual(try row(model, "sim.jbl").delayMs, 40)
+        XCTAssertTrue(try row(model, "sim.jbl").isSelected)
+    }
+
+    func testCorruptedProfilesRaiseAlert() throws {
+        let store = makeStore()
+        try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        try "{not json".write(to: store.directory.appendingPathComponent("profiles.json"),
+                              atomically: true, encoding: .utf8)
+        let (model, _) = makeModel(store: store)
+        XCTAssertEqual(model.alerts.first?.kind, .profileFileCorrupted)
+        XCTAssertTrue(model.profiles.isEmpty)
+    }
 }
