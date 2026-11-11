@@ -468,4 +468,74 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(sim.defaultOutputUID(), "sim.mac")
         XCTAssertTrue(model.alerts.isEmpty)
     }
+
+    // MARK: - Sync test
+
+    private var devicesWithoutBlackHole: [AudioDeviceInfo] {
+        SimulatedAudioSystem.defaultDevices.filter {
+            $0.uid != BlackHoleConstants.captureUID && $0.uid != BlackHoleConstants.aggregateUID
+        }
+    }
+
+    func testSyncTestStartsEngineWithClicks() async throws {
+        let (model, sim) = makeModel(devices: devicesWithoutBlackHole)
+        model.setSelected("sim.jbl", true)
+        await model.setSyncTest(true)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertTrue(model.isSyncTestActive)
+        XCTAssertEqual(model.engine.source, .testClick)
+        XCTAssertTrue(model.alerts.isEmpty)
+        sim.advance(seconds: 3)
+        let clicks = sim.recordedOutput(uid: "sim.jbl").enumerated().filter { $0.offset % 2 == 0 && abs($0.element) > 0.2 }
+        XCTAssertGreaterThanOrEqual(clicks.count, 3)
+        let starts = clicks.map(\.offset).reduce(into: [Int]()) { acc, o in
+            if acc.last.map({ o - $0 > 2_400 }) ?? true { acc.append(o) }
+        }
+        XCTAssertEqual(starts.count, 3)
+    }
+
+    func testSyncTestRestoresPreviousState() async {
+        let (model, _) = makeModel()
+        await model.setSyncTest(true)
+        XCTAssertTrue(model.isRunning)
+        await model.setSyncTest(false)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertFalse(model.isSyncTestActive)
+
+        await model.start()
+        await model.setSyncTest(true)
+        XCTAssertEqual(model.engine.source, .testClick)
+        await model.setSyncTest(false)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(model.engine.source, .capture)
+    }
+
+    func testClickIntervalClamps() {
+        let (model, _) = makeModel()
+        model.clickIntervalMs = 100
+        XCTAssertEqual(model.clickIntervalMs, 500)
+        model.clickIntervalMs = 5_000
+        XCTAssertEqual(model.clickIntervalMs, 2_000)
+        XCTAssertEqual(model.engine.clickIntervalMs, 2_000)
+    }
+
+    func testNudgeDelayClamps() throws {
+        let (model, _) = makeModel()
+        model.setDelay("sim.jbl", ms: 5)
+        model.nudgeDelay("sim.jbl", by: -10)
+        XCTAssertEqual(try row(model, "sim.jbl").delayMs, 0)
+        model.setDelay("sim.jbl", ms: 1_995)
+        model.nudgeDelay("sim.jbl", by: 10)
+        XCTAssertEqual(try row(model, "sim.jbl").delayMs, 2_000)
+    }
+
+    func testApplySuggestedDelays() async throws {
+        let (model, _) = makeModel()
+        for uid in ["sim.jbl", "sim.boom", "sim.megaboom"] { model.setSelected(uid, true) }
+        await model.start()
+        model.applySuggestedDelays()
+        XCTAssertEqual(try row(model, "sim.jbl").delayMs, 30)
+        XCTAssertEqual(try row(model, "sim.boom").delayMs, 70)
+        XCTAssertEqual(try row(model, "sim.megaboom").delayMs, 0)
+    }
 }

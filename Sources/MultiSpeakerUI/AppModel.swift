@@ -33,6 +33,16 @@ public final class AppModel {
     public private(set) var alerts: [AppAlert] = []
     /// Capture level, same 0…1 scale as `OutputRow.level`.
     public private(set) var inputLevel: Float = 0
+    /// True while the periodic click replaces the capture (see `setSyncTest`).
+    public private(set) var isSyncTestActive = false
+    /// Click period of the sync test, 500…2000 ms.
+    public var clickIntervalMs: Double = 1_000 {
+        didSet {
+            let value = min(max(clickIntervalMs.isFinite ? clickIntervalMs : 1_000, 500), 2_000)
+            if value != clickIntervalMs { clickIntervalMs = value; return }
+            engine.clickIntervalMs = value
+        }
+    }
 
     @ObservationIgnored private let system: AudioSystem
     @ObservationIgnored private let virtualDevice: VirtualDeviceProvider
@@ -40,6 +50,8 @@ public final class AppModel {
     /// UID returned by `ensurePublishedOutput()`; may not be listed in `devices()` yet.
     @ObservationIgnored private var publishedUID: String?
     @ObservationIgnored private var stopRequestedWhileStarting = false
+    /// Whether the engine was already running when the sync test was switched on.
+    @ObservationIgnored private var wasRunningBeforeSyncTest = false
     @ObservationIgnored private var restartRequestedWhileStarting = false
     /// Devices that sent `deviceDied`. One still listed by `devices()` stays disconnected
     /// until a listing without it (`seenAbsentUIDs`) proves it went away and came back.
@@ -94,6 +106,13 @@ public final class AppModel {
             enqueue(.blackHoleMissing())
             return
         }
+        await performStart(captureUID: captureUID)
+    }
+
+    /// Starts the engine on `captureUID`, or on the click generator when nil (no virtual
+    /// output is published and no BlackHole alert is raised). Returns whether it is running.
+    @discardableResult
+    private func performStart(captureUID: String?) async -> Bool {
         isStarting = true
         stopRequestedWhileStarting = false
         let job = StartJob(engine: engine, virtualDevice: virtualDevice, captureUID: captureUID)
@@ -102,14 +121,17 @@ public final class AppModel {
 
         switch result {
         case .success(let published):
-            publishedUID = published
+            if let published { publishedUID = published }
             if stopRequestedWhileStarting {
                 engine.stop()
-                return
+                resetSyncTest()
+                return false
             }
             isRunning = true
-            captureStatus = .ready(rate: engine.inputSampleRate)
-            alerts.removeAll { [.blackHoleMissing, .permissionDenied, .engineFailure].contains($0.kind) }
+            if captureUID != nil {
+                captureStatus = .ready(rate: engine.inputSampleRate)
+                alerts.removeAll { [.blackHoleMissing, .permissionDenied, .engineFailure].contains($0.kind) }
+            }
             refreshDevices()
             for row in outputs where row.isSelected { attachPipeline(row.uid) }
             refreshSystemOutput()
@@ -117,8 +139,10 @@ public final class AppModel {
                 restartRequestedWhileStarting = false
                 restartEngine()
             }
+            return true
         case .failure(let error):
             handleStartError(error)
+            return false
         }
     }
 
@@ -128,6 +152,11 @@ public final class AppModel {
             restartRequestedWhileStarting = false
             return
         }
+        resetSyncTest()
+        stopEngine()
+    }
+
+    private func stopEngine() {
         engine.stop()
         isRunning = false
         inputLevel = 0
@@ -135,6 +164,54 @@ public final class AppModel {
             outputs[i].level = 0
             if outputs[i].status == .active { outputs[i].status = .available }
         }
+    }
+
+    // MARK: - Sync test
+
+    /// Switches the periodic click on or off. Starting from a stopped engine uses the
+    /// normal start when BlackHole is present, else the click generator (no alert).
+    public func setSyncTest(_ on: Bool) async {
+        guard !isStarting, on != isSyncTestActive else { return }
+        if on {
+            wasRunningBeforeSyncTest = isRunning
+            engine.source = .testClick
+            isSyncTestActive = true
+            if !isRunning {
+                let captureUID = virtualDevice.captureDeviceUID(in: system.devices())
+                let started = await performStart(captureUID: captureUID)
+                if !started {
+                    resetSyncTest()
+                }
+            }
+        } else {
+            let startedForTest = !wasRunningBeforeSyncTest
+            resetSyncTest()
+            if startedForTest, isRunning { stop() }
+        }
+    }
+
+    private func resetSyncTest() {
+        engine.source = .capture
+        isSyncTestActive = false
+    }
+
+    /// Sets each active selected speaker's delay so the slowest declared latency lines up.
+    public func applySuggestedDelays() {
+        let devices = system.devices()
+        var latencies: [String: Double] = [:]
+        for row in outputs where row.isSelected && row.status == .active {
+            if let info = devices.first(where: { $0.uid == row.uid }) {
+                latencies[row.uid] = info.outputLatencyMs
+            }
+        }
+        for (uid, ms) in DelayMath.suggestedDelays(latenciesMs: latencies) {
+            setDelay(uid, ms: ms)
+        }
+    }
+
+    public func nudgeDelay(_ uid: String, by deltaMs: Double) {
+        guard let i = index(of: uid) else { return }
+        setDelay(uid, ms: outputs[i].delayMs + deltaMs)
     }
 
     private func handleStartError(_ error: Error) {
@@ -352,7 +429,7 @@ public final class AppModel {
 
     /// Stop + start, so every pipeline is re-created at the capture device's new rate.
     private func restartEngine() {
-        stop()
+        stopEngine()
         pendingRestart = Task { [weak self] in
             await self?.start()
         }
@@ -478,17 +555,17 @@ public final class AppModel {
 private final class StartJob: @unchecked Sendable {
     let engine: AudioEngine
     let virtualDevice: VirtualDeviceProvider
-    let captureUID: String
+    let captureUID: String?
 
-    init(engine: AudioEngine, virtualDevice: VirtualDeviceProvider, captureUID: String) {
+    init(engine: AudioEngine, virtualDevice: VirtualDeviceProvider, captureUID: String?) {
         self.engine = engine
         self.virtualDevice = virtualDevice
         self.captureUID = captureUID
     }
 
-    func run() -> Result<String, Error> {
+    func run() -> Result<String?, Error> {
         do {
-            let published = try virtualDevice.ensurePublishedOutput()
+            let published = captureUID == nil ? nil : try virtualDevice.ensurePublishedOutput()
             try engine.start(captureUID: captureUID)
             return .success(published)
         } catch {

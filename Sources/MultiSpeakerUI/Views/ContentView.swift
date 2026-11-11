@@ -20,6 +20,10 @@ public struct ContentView: View {
                 }
                 .padding([.horizontal, .top], 12)
             }
+            if model.isSyncTestActive {
+                SyncTestBar(model: model)
+                Divider()
+            }
             List(model.outputs) { row in
                 OutputRowView(row: row, model: model)
             }
@@ -46,6 +50,14 @@ public struct ContentView: View {
                 LevelMeterView(level: model.inputLevel)
                     .frame(width: 80)
                     .help("Livello dell'audio ricevuto")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Toggle(isOn: Binding(get: { model.isSyncTestActive },
+                                     set: { on in Task { await model.setSyncTest(on) } })) {
+                    Label("Test di sincronizzazione", systemImage: "metronome")
+                }
+                .toggleStyle(.button)
+                .disabled(model.isStarting)
             }
             ToolbarItem(placement: .primaryAction) {
                 Toggle("Modalità simulata", isOn: $isSimulated)
