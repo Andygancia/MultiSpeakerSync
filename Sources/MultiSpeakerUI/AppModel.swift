@@ -31,6 +31,8 @@ public final class AppModel {
     public private(set) var systemOutputIsVirtual = false
     /// The banner shows the first one; never two alerts with the same `Kind`.
     public private(set) var alerts: [AppAlert] = []
+    /// Capture level, same 0…1 scale as `OutputRow.level`.
+    public private(set) var inputLevel: Float = 0
 
     @ObservationIgnored private let system: AudioSystem
     @ObservationIgnored private let virtualDevice: VirtualDeviceProvider
@@ -38,14 +40,22 @@ public final class AppModel {
     /// UID returned by `ensurePublishedOutput()`; may not be listed in `devices()` yet.
     @ObservationIgnored private var publishedUID: String?
     @ObservationIgnored private var stopRequestedWhileStarting = false
+    @ObservationIgnored private var restartRequestedWhileStarting = false
+    /// Last default output seen, to tell whether a change moved sound away from the published output.
+    @ObservationIgnored private var defaultOutputUID: String?
+    /// Monotonic clock (seconds) for the level meters' decay.
+    @ObservationIgnored private let now: () -> TimeInterval
     @ObservationIgnored private var lastLevelRefresh: TimeInterval?
+    /// The engine restart after a capture rate change, if one is in flight (awaited by tests).
+    @ObservationIgnored private(set) var pendingRestart: Task<Void, Never>?
 
     public init(system: AudioSystem, virtualDevice: VirtualDeviceProvider, profileStore: ProfileStore?,
-                isSimulated: Bool) {
+                isSimulated: Bool, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.system = system
         self.virtualDevice = virtualDevice
         self.profileStore = profileStore
         self.isSimulated = isSimulated
+        self.now = now
         engine = AudioEngine(system: system)
         system.eventHandler = { [weak self] event in
             if Thread.isMainThread {
@@ -54,6 +64,7 @@ public final class AppModel {
                 DispatchQueue.main.async { self?.handle(event) }
             }
         }
+        defaultOutputUID = system.defaultOutputUID()
         refreshAll()
     }
 
@@ -98,6 +109,10 @@ public final class AppModel {
             refreshDevices()
             for row in outputs where row.isSelected { attachPipeline(row.uid) }
             refreshSystemOutput()
+            if restartRequestedWhileStarting {
+                restartRequestedWhileStarting = false
+                restartEngine()
+            }
         case .failure(let error):
             handleStartError(error)
         }
@@ -106,10 +121,12 @@ public final class AppModel {
     public func stop() {
         if isStarting {
             stopRequestedWhileStarting = true
+            restartRequestedWhileStarting = false
             return
         }
         engine.stop()
         isRunning = false
+        inputLevel = 0
         for i in outputs.indices {
             outputs[i].level = 0
             if outputs[i].status == .active { outputs[i].status = .available }
@@ -192,9 +209,11 @@ public final class AppModel {
             // Switching mode replaces the whole model: the view forwards it to the App.
             remove(alert)
         case .restoreDefaultOutput:
+            // Never creates the published output here: that may block, and belongs to `start()`.
+            guard !isStarting else { return }
+            let uid = virtualOutputUID
+            guard device(uid) != nil else { return }
             do {
-                let uid = try publishedUID ?? virtualDevice.ensurePublishedOutput()
-                publishedUID = uid
                 try system.setDefaultOutput(uid: uid)
                 remove(alert)
             } catch {
@@ -220,40 +239,107 @@ public final class AppModel {
 
     // MARK: - Levels
 
-    /// Called by the view at 20 Hz.
+    /// Called by the view at 20 Hz. Reads (and resets) every pipeline's peak and the
+    /// capture peak, maps them to 0…1 and lets each meter fall at most 20 dB/s.
     public func refreshLevels() {
-        let now = ProcessInfo.processInfo.systemUptime
-        let dt = Float(min(max(now - (lastLevelRefresh ?? now - 0.05), 0), 0.5))
-        lastLevelRefresh = now
-        let decay = Self.levelDecayDbPerSecond / -Self.levelFloorDb * dt
+        let time = now()
+        let elapsed = max(time - (lastLevelRefresh ?? time), 0)
+        lastLevelRefresh = time
+        let engine = idleEngine
         for i in outputs.indices {
-            let peak = idleEngine?.pipeline(for: outputs[i].uid)?.readPeak() ?? 0
-            let level = max(Self.level(forPeak: peak), outputs[i].level - decay, 0)
+            let peak = engine?.pipeline(for: outputs[i].uid)?.readPeak() ?? 0
+            // A muted speaker plays silence: ignore the fade-out block still in the peak.
+            let target = outputs[i].isMuted ? 0 : Self.level(forPeak: peak)
+            let level = Self.decayedLevel(previous: outputs[i].level, target: target, elapsed: elapsed)
             if level != outputs[i].level { outputs[i].level = level }
         }
+        let inputPeak = isRunning ? engine?.readInputPeak() ?? 0 : 0
+        let input = Self.decayedLevel(previous: inputLevel, target: Self.level(forPeak: inputPeak), elapsed: elapsed)
+        if input != inputLevel { inputLevel = input }
     }
 
-    /// Linear peak → 0…1 over dBFS -60…0.
+    /// Linear peak → 0…1: dBFS = 20·log10(max(peak, 1e-6)), level = (dBFS + 60) / 60 clamped.
     static func level(forPeak peak: Float) -> Float {
-        guard peak > 0, peak.isFinite else { return 0 }
-        let db = 20 * log10(peak)
+        guard peak.isFinite else { return 0 }
+        let db = 20 * log10(max(peak, 1e-6))
         return min(max((db - levelFloorDb) / -levelFloorDb, 0), 1)
+    }
+
+    /// Rises to `target` at once; falls at `levelDecayDbPerSecond` over the 60 dB span.
+    static func decayedLevel(previous: Float, target: Float, elapsed: TimeInterval) -> Float {
+        let fall = levelDecayDbPerSecond * Float(elapsed) / -levelFloorDb
+        return min(max(target, previous - fall, 0), 1)
     }
 
     // MARK: - System events
 
     func handle(_ event: AudioSystemEvent) {
         switch event {
-        case .devicesChanged, .sampleRateChanged:
+        case .devicesChanged:
             refreshAll()
-        case .defaultOutputChanged:
+        case .sampleRateChanged(let uid, _):
+            handleSampleRateChange(uid)
+        case .defaultOutputChanged(let uid):
+            let previous = defaultOutputUID
+            defaultOutputUID = uid
             refreshSystemOutput()
+            if uid == virtualOutputUID {
+                alerts.removeAll { $0.kind == .defaultOutputChanged }
+            }
+            if isRunning, let publishedUID, previous == publishedUID, uid != publishedUID {
+                let name = uid.flatMap { device($0)?.name } ?? "nessuna uscita"
+                enqueue(.defaultOutputChanged(newName: name))
+            }
         case .deviceDied(let uid):
             idleEngine?.removeOutput(uid: uid)
-            if let i = index(of: uid) {
-                outputs[i].status = .disconnected
-                outputs[i].level = 0
+            guard let i = index(of: uid) else { return }
+            outputs[i].status = .disconnected
+            outputs[i].level = 0
+            if outputs[i].isSelected {
+                enqueue(.deviceDisconnected(uid: uid, name: outputs[i].name))
             }
+        }
+    }
+
+    private func handleSampleRateChange(_ uid: String) {
+        if uid == virtualDevice.captureDeviceUID(in: system.devices()) {
+            if isStarting {
+                restartRequestedWhileStarting = true
+            } else if isRunning {
+                restartEngine()
+            } else {
+                refreshAll()
+            }
+            return
+        }
+        guard let i = index(of: uid), let info = device(uid) else {
+            refreshAll()
+            return
+        }
+        outputs[i].sampleRate = info.nominalSampleRate
+        if let issue = FormatValidator.validateOutput(info) {
+            idleEngine?.removeOutput(uid: uid)
+            outputs[i].level = 0
+            outputs[i].status = .unsupported(issue)
+            if outputs[i].isSelected {
+                enqueue(.unsupportedFormat(uid: uid, name: outputs[i].name, issue: issue))
+            }
+            return
+        }
+        alerts.removeAll { $0.kind == .unsupportedFormat(uid: uid) }
+        // Re-create at the new rate (or attach a row that was unsupported) with the row's settings.
+        if let engine = idleEngine, engine.pipeline(for: uid) != nil {
+            engine.removeOutput(uid: uid)
+        }
+        outputs[i].status = .available
+        if outputs[i].isSelected { attachPipeline(uid) }
+    }
+
+    /// Stop + start, so every pipeline is re-created at the capture device's new rate.
+    private func restartEngine() {
+        stop()
+        pendingRestart = Task { [weak self] in
+            await self?.start()
         }
     }
 
@@ -272,25 +358,33 @@ public final class AppModel {
     }
 
     /// Rebuilds the rows from the current devices, keeping each known row's settings.
-    /// Selected rows whose device vanished stay listed as `.disconnected`.
+    /// Selected rows whose device vanished stay listed as `.disconnected`; when such a
+    /// device comes back its pipeline is re-created with the row's settings.
     private func refreshDevices() {
         let devices = system.devices()
         var internalUIDs = virtualDevice.internalUIDs(in: devices)
         if let publishedUID { internalUIDs.insert(publishedUID) }
         let candidates = FormatValidator.outputCandidates(devices, internalUIDs: internalUIDs)
+        var returned: [String] = []
         var rows: [OutputRow] = candidates.map { info in
-            var row = outputs.first { $0.uid == info.uid }
+            let previous = outputs.first { $0.uid == info.uid }
+            var row = previous
                 ?? OutputRow(uid: info.uid, name: info.name, transport: info.transport,
                              status: .available, sampleRate: info.nominalSampleRate)
             row.name = info.name
             row.transport = info.transport
             row.sampleRate = info.nominalSampleRate
             row.status = idleEngine?.pipeline(for: info.uid) != nil ? .active : status(forDevice: info)
+            if row.isSelected, previous?.status == .disconnected { returned.append(info.uid) }
             return row
         }
         let listed = Set(rows.map(\.uid))
         for var row in outputs where row.isSelected && !listed.contains(row.uid) {
             idleEngine?.removeOutput(uid: row.uid)
+            if row.status == .active {
+                // Vanished without a `deviceDied` first.
+                enqueue(.deviceDisconnected(uid: row.uid, name: row.name))
+            }
             row.status = .disconnected
             row.level = 0
             rows.append(row)
@@ -298,6 +392,18 @@ public final class AppModel {
         outputs = rows
         for row in outputs where row.isSelected && row.status == .available && isRunning {
             attachPipeline(row.uid)
+        }
+        for uid in returned {
+            alerts.removeAll { $0.kind == .deviceDisconnected(uid: uid) }
+            guard let row = outputs.first(where: { $0.uid == uid }) else { continue }
+            switch row.status {
+            case .active:
+                enqueue(.deviceReconnected(uid: uid, name: row.name))
+            case .unsupported(let issue):
+                enqueue(.unsupportedFormat(uid: uid, name: row.name, issue: issue))
+            default:
+                break
+            }
         }
     }
 
@@ -308,12 +414,15 @@ public final class AppModel {
             systemOutputIsVirtual = false
             return
         }
-        let isVirtual = uid == publishedUID || uid == virtualDevice.publishedOutputUID(in: devices)
+        let isVirtual = uid == virtualOutputUID
         systemOutputIsVirtual = isVirtual
         systemOutputName = devices.first { $0.uid == uid }?.name ?? (isVirtual ? virtualDevice.displayName : nil)
     }
 
     // MARK: - Helpers
+
+    /// The published output, or its well-known UID before the first start.
+    private var virtualOutputUID: String { publishedUID ?? BlackHoleConstants.aggregateUID }
 
     /// The engine when no background start owns it; nil while `start()` is in flight.
     private var idleEngine: AudioEngine? { isStarting ? nil : engine }

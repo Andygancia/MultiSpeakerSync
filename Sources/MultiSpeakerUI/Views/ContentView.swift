@@ -26,6 +26,12 @@ public struct ContentView: View {
             Divider()
             systemOutputBar
         }
+        .background {
+            // Drives the meters at 20 Hz while the window is on screen.
+            TimelineView(.periodic(from: .now, by: 0.05)) { context in
+                Color.clear.onChange(of: context.date) { _, _ in model.refreshLevels() }
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 Button {
@@ -37,15 +43,12 @@ public struct ContentView: View {
                 }
                 .disabled(model.isStarting)
                 captureLabel
+                LevelMeterView(level: model.inputLevel)
+                    .frame(width: 80)
+                    .help("Livello dell'audio ricevuto")
             }
             ToolbarItem(placement: .primaryAction) {
                 Toggle("Modalità simulata", isOn: $isSimulated)
-            }
-        }
-        .task(id: ObjectIdentifier(model)) {
-            while !Task.isCancelled {
-                model.refreshLevels()
-                try? await Task.sleep(for: .milliseconds(50))
             }
         }
     }

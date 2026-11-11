@@ -21,6 +21,8 @@ struct OutputRowView: View {
                 StatusBadge(status: row.status)
             }
             if row.isSelected {
+                LevelMeterView(level: row.level)
+                    .padding(.leading, 28)
                 controls.padding(.leading, 28)
             }
         }
@@ -45,11 +47,7 @@ struct OutputRowView: View {
                 Slider(value: Binding(get: { row.delayMs }, set: { model.setDelay(row.uid, ms: $0) }),
                        in: 0...DelayMath.maxDelayMs, step: 1)
                 HStack(spacing: 4) {
-                    TextField("ms", value: Binding(get: { Int(row.delayMs.rounded()) },
-                                                   set: { model.setDelay(row.uid, ms: Double($0)) }),
-                              format: .number.grouping(.never))
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 60)
+                    DelayField(delayMs: row.delayMs) { model.setDelay(row.uid, ms: $0) }
                     Text("ms")
                 }
             }
@@ -62,6 +60,47 @@ struct OutputRowView: View {
         case .builtIn: return "laptopcomputer"
         default: return "hifispeaker"
         }
+    }
+}
+
+/// Delay in whole milliseconds. Commits on Return or focus loss, then always shows the
+/// stored (clamped) value, even when it equals the previous one (e.g. 5000 → 2000 → 2000).
+private struct DelayField: View {
+    let delayMs: Double
+    let commit: (Double) -> Void
+
+    @State private var text = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextField("ms", text: $text)
+            .multilineTextAlignment(.trailing)
+            .frame(width: 60)
+            .focused($isFocused)
+            .onSubmit(apply)
+            .onChange(of: isFocused) { _, focused in
+                if !focused { apply() }
+            }
+            .onChange(of: delayMs) { _, _ in
+                if !isFocused { text = Self.format(delayMs) }
+            }
+            .onAppear { text = Self.format(delayMs) }
+    }
+
+    private func apply() {
+        let typed = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(typed), value.isFinite else {
+            text = Self.format(delayMs)
+            return
+        }
+        // Same clamp as the model; `delayMs` still holds the pre-commit value here.
+        let clamped = DelayMath.clampDelayMs(value)
+        commit(clamped)
+        text = Self.format(clamped)
+    }
+
+    private static func format(_ ms: Double) -> String {
+        String(Int(ms.rounded()))
     }
 }
 

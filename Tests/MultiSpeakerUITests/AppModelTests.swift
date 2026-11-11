@@ -24,14 +24,28 @@ private final class ThrowingInputSystem: AudioSystem {
     func stop(_ handle: IOHandle) { base.stop(handle) }
 }
 
+/// Monotonic test clock for `AppModel.refreshLevels()`.
+private final class TestClock {
+    var now: TimeInterval = 1_000
+}
+
 @MainActor
 final class AppModelTests: XCTestCase {
+    private let clock = TestClock()
+
     private func makeModel(devices: [AudioDeviceInfo] = SimulatedAudioSystem.defaultDevices)
         -> (AppModel, SimulatedAudioSystem) {
         let sim = SimulatedAudioSystem(clock: .manual, devices: devices)
+        let clock = self.clock
         let model = AppModel(system: sim, virtualDevice: SimulatedVirtualDevice(system: sim),
-                             profileStore: nil, isSimulated: true)
+                             profileStore: nil, isSimulated: true, now: { clock.now })
         return (model, sim)
+    }
+
+    /// Advances the simulated audio and the level clock together.
+    private func advance(_ sim: SimulatedAudioSystem, seconds: Double) {
+        sim.advance(seconds: seconds)
+        clock.now += seconds
     }
 
     private func row(_ model: AppModel, _ uid: String) throws -> OutputRow {
@@ -228,5 +242,179 @@ final class AppModelTests: XCTestCase {
         let corrupted = AppAlert.profileFileCorrupted(backup: URL(fileURLWithPath: "/tmp/p.json"))
         XCTAssertEqual(corrupted.message,
                        "Il file dei profili era danneggiato. Ne è stata salvata una copia in /tmp/p.json e si riparte con un elenco vuoto.")
+    }
+
+    // MARK: - Hot-plug, formats, default output, levels
+
+    func testDisconnectKeepsOthersPlaying() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setSelected("sim.boom", true)
+        await model.start()
+        sim.advance(seconds: 0.5)
+        sim.simulateDisconnect(uid: "sim.boom")
+        XCTAssertEqual(try row(model, "sim.boom").status, .disconnected)
+        XCTAssertTrue(try row(model, "sim.boom").isSelected)
+        XCTAssertNil(model.engine.pipeline(for: "sim.boom"))
+        XCTAssertEqual(model.alerts.filter { $0.kind == .deviceDisconnected(uid: "sim.boom") }.count, 1)
+        XCTAssertEqual(model.alerts.first?.title, "«UE BOOM» si è disconnessa")
+        let before = sim.recordedOutput(uid: "sim.jbl").count
+        sim.advance(seconds: 1)
+        let after = sim.recordedOutput(uid: "sim.jbl").dropFirst(before)
+        XCTAssertGreaterThan(peak(after), 0.2)
+        XCTAssertEqual(try row(model, "sim.jbl").status, .active)
+    }
+
+    func testReconnectRestoresSettings() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setSelected("sim.boom", true)
+        model.setDelay("sim.boom", ms: 340)
+        model.setVolume("sim.boom", 0.6)
+        model.setMuted("sim.boom", true)
+        await model.start()
+        sim.simulateDisconnect(uid: "sim.boom")
+        sim.simulateReconnect(uid: "sim.boom")
+        let boom = try row(model, "sim.boom")
+        XCTAssertEqual(boom.status, .active)
+        XCTAssertEqual(boom.delayMs, 340)
+        let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.boom"))
+        XCTAssertEqual(pipeline.delayMs, 340, accuracy: 0.001)
+        XCTAssertEqual(pipeline.volume, 0.6)
+        XCTAssertTrue(pipeline.isMuted)
+        XCTAssertEqual(pipeline.outputSampleRate, 44_100)
+        XCTAssertTrue(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.boom") })
+        XCTAssertFalse(model.alerts.contains { $0.kind == .deviceDisconnected(uid: "sim.boom") })
+        XCTAssertEqual(model.alerts.first { $0.kind == .deviceReconnected(uid: "sim.boom") }?.title,
+                       "«UE BOOM» è di nuovo collegata")
+    }
+
+    func testReconnectAlertsForEachDevice() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setSelected("sim.boom", true)
+        await model.start()
+        sim.simulateDisconnect(uid: "sim.boom")
+        sim.simulateReconnect(uid: "sim.boom")
+        sim.simulateDisconnect(uid: "sim.jbl")
+        sim.simulateReconnect(uid: "sim.jbl")
+        XCTAssertTrue(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.boom") })
+        XCTAssertTrue(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.jbl") })
+        XCTAssertFalse(model.alerts.contains { $0.kind == .deviceDisconnected(uid: "sim.jbl") })
+    }
+
+    func testSampleRateChangeRecreatesPipeline() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setDelay("sim.jbl", ms: 150)
+        model.setVolume("sim.jbl", 0.7)
+        await model.start()
+        XCTAssertEqual(try XCTUnwrap(model.engine.pipeline(for: "sim.jbl")).outputSampleRate, 48_000)
+        sim.simulateSampleRate(44_100, for: "sim.jbl")
+        let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.jbl"))
+        XCTAssertEqual(pipeline.outputSampleRate, 44_100)
+        XCTAssertEqual(pipeline.delayMs, 150, accuracy: 0.001)
+        XCTAssertEqual(pipeline.volume, 0.7)
+        XCTAssertEqual(try row(model, "sim.jbl").status, .active)
+        XCTAssertEqual(try row(model, "sim.jbl").sampleRate, 44_100)
+        let before = sim.recordedOutput(uid: "sim.jbl").count
+        sim.advance(seconds: 1)
+        XCTAssertGreaterThan(peak(sim.recordedOutput(uid: "sim.jbl").dropFirst(before)), 0.1)
+    }
+
+    func testHandsFreeRateMarksUnsupported() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setSelected("sim.boom", true)
+        await model.start()
+        sim.simulateSampleRate(16_000, for: "sim.jbl")
+        XCTAssertEqual(try row(model, "sim.jbl").status, .unsupported(.handsFreeMode(rate: 16_000)))
+        XCTAssertNil(model.engine.pipeline(for: "sim.jbl"))
+        let alert = try XCTUnwrap(model.alerts.first { $0.kind == .unsupportedFormat(uid: "sim.jbl") })
+        XCTAssertEqual(alert.title, "«JBL PartyBox On-The-Go» non supporta il formato richiesto")
+        XCTAssertEqual(try row(model, "sim.boom").status, .active)
+        XCTAssertNotNil(model.engine.pipeline(for: "sim.boom"))
+    }
+
+    func testCaptureSampleRateChangeRestartsEngine() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setDelay("sim.jbl", ms: 200)
+        await model.start()
+        XCTAssertEqual(try XCTUnwrap(model.engine.pipeline(for: "sim.jbl")).inputSampleRate, 48_000)
+        sim.simulateSampleRate(44_100, for: BlackHoleConstants.captureUID)
+        await model.pendingRestart?.value
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(model.captureStatus, .ready(rate: 44_100))
+        let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.jbl"))
+        XCTAssertEqual(pipeline.inputSampleRate, 44_100)
+        XCTAssertEqual(pipeline.delayMs, 200, accuracy: 0.001)
+        XCTAssertEqual(try row(model, "sim.jbl").status, .active)
+    }
+
+    func testDefaultOutputChangeAlertsOnlyWhenRunning() async throws {
+        let (model, sim) = makeModel()
+        sim.simulateDefaultOutput(uid: BlackHoleConstants.aggregateUID)
+        XCTAssertTrue(model.systemOutputIsVirtual)
+        sim.simulateDefaultOutput(uid: "sim.mac")
+        XCTAssertTrue(model.alerts.isEmpty)
+        XCTAssertEqual(model.systemOutputName, "Altoparlanti (simulati)")
+        XCTAssertFalse(model.systemOutputIsVirtual)
+
+        sim.simulateDefaultOutput(uid: BlackHoleConstants.aggregateUID)
+        await model.start()
+        sim.simulateDefaultOutput(uid: "sim.mac")
+        let alert = try XCTUnwrap(model.alerts.first)
+        XCTAssertEqual(alert.kind, .defaultOutputChanged)
+        XCTAssertEqual(alert.message,
+                       "Ora il suono va a «Altoparlanti (simulati)» invece che a MultiSpeaker Sync, quindi le casse non ricevono più audio.")
+
+        model.perform(.restoreDefaultOutput, on: alert)
+        XCTAssertEqual(sim.defaultOutputUID(), "com.multispeakersync.virtual")
+        XCTAssertTrue(model.systemOutputIsVirtual)
+        XCTAssertTrue(model.alerts.isEmpty)
+    }
+
+    func testDefaultOutputChangeFromNonVirtualDoesNotAlert() async {
+        let (model, sim) = makeModel()
+        await model.start()
+        sim.simulateDefaultOutput(uid: "sim.jbl")
+        XCTAssertTrue(model.alerts.isEmpty)
+        XCTAssertEqual(model.systemOutputName, "JBL PartyBox On-The-Go")
+    }
+
+    func testRefreshLevelsReflectsAudio() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        advance(sim, seconds: 0.5)
+        model.refreshLevels()
+        XCTAssertGreaterThan(try row(model, "sim.jbl").level, 0.5)
+        XCTAssertGreaterThan(model.inputLevel, 0.5)
+        model.setMuted("sim.jbl", true)
+        advance(sim, seconds: 3)
+        model.refreshLevels()
+        XCTAssertLessThan(try row(model, "sim.jbl").level, 0.05)
+    }
+
+    func testLevelMappingAndDecay() {
+        XCTAssertEqual(AppModel.level(forPeak: 1), 1, accuracy: 1e-6)
+        XCTAssertEqual(AppModel.level(forPeak: 0), 0)
+        XCTAssertEqual(AppModel.level(forPeak: 0.001), 0, accuracy: 1e-6) // -60 dBFS
+        XCTAssertEqual(AppModel.level(forPeak: pow(10, -12 / 20)), 0.8, accuracy: 1e-5)
+        XCTAssertEqual(AppModel.level(forPeak: pow(10, -3 / 20)), 0.95, accuracy: 1e-5)
+        // 20 dB/s over a 60 dB span: 0.5 s takes 1/6 off.
+        XCTAssertEqual(AppModel.decayedLevel(previous: 0.9, target: 0.1, elapsed: 0.5), 0.9 - 1.0 / 6, accuracy: 1e-5)
+        XCTAssertEqual(AppModel.decayedLevel(previous: 0.2, target: 0.7, elapsed: 0.5), 0.7)
+        XCTAssertEqual(AppModel.decayedLevel(previous: 0.2, target: 0, elapsed: 10), 0)
+    }
+
+    func testRestoreDefaultOutputIsNoOpWithoutVirtualDevice() async {
+        let devices = SimulatedAudioSystem.defaultDevices.filter { $0.uid != BlackHoleConstants.aggregateUID }
+        let (model, sim) = makeModel(devices: devices)
+        let alert = AppAlert.defaultOutputChanged(newName: "Altoparlanti (simulati)")
+        model.perform(.restoreDefaultOutput, on: alert)
+        XCTAssertEqual(sim.defaultOutputUID(), "sim.mac")
+        XCTAssertTrue(model.alerts.isEmpty)
     }
 }
