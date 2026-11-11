@@ -1,6 +1,9 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import os
+
+let coreAudioLog = Logger(subsystem: "com.multispeakersync.app", category: "coreaudio")
 
 /// `AudioSystem` backed by the CoreAudio HAL.
 ///
@@ -114,6 +117,10 @@ public final class CoreAudioSystem: AudioSystem {
             state.freeScratch()
             throw AudioSystemError.osStatus(status, "create IOProc")
         }
+        // A new IOProc runs every stream of the device. Turn off the other direction, so an
+        // output with a microphone (AirPods, speakerphones) never opens it (no HFP switch).
+        let unusedScope = kind.isInput ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeInput
+        Self.disableStreams(deviceID, procID: procID, scope: unusedScope)
         status = AudioDeviceStart(deviceID, procID)
         guard status == noErr else {
             AudioDeviceDestroyIOProcID(deviceID, procID)
@@ -128,6 +135,33 @@ public final class CoreAudioSystem: AudioSystem {
         lock.unlock()
         watch(deviceID, uid: uid)
         return handle
+    }
+
+    /// Sets `kAudioDevicePropertyIOProcStreamUsage` so `procID` uses none of the device's
+    /// streams in `scope`. Failure is logged, not fatal.
+    private static func disableStreams(_ deviceID: AudioDeviceID, procID: AudioDeviceIOProcID,
+                                       scope: AudioObjectPropertyScope) {
+        let count = HAL.streamIDs(deviceID, scope: scope).count
+        guard count > 0 else { return }
+        // Variable-length struct: mIOProc, mNumberStreams, then mNumberStreams UInt32 flags.
+        let size = MemoryLayout<AudioHardwareIOProcStreamUsage>.size + (count - 1) * MemoryLayout<UInt32>.size
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size,
+                                                   alignment: MemoryLayout<AudioHardwareIOProcStreamUsage>.alignment)
+        defer { raw.deallocate() }
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+        let usage = raw.bindMemory(to: AudioHardwareIOProcStreamUsage.self, capacity: 1)
+        usage.pointee.mIOProc = unsafeBitCast(procID, to: UnsafeMutableRawPointer.self)
+        usage.pointee.mNumberStreams = UInt32(count)
+        let flagsOffset = MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \.mStreamIsOn)
+            ?? MemoryLayout<UnsafeMutableRawPointer>.size + MemoryLayout<UInt32>.size
+        let flags = (raw + flagsOffset).assumingMemoryBound(to: UInt32.self)
+        for i in 0..<count { flags[i] = 0 }
+        var address = HAL.address(kAudioDevicePropertyIOProcStreamUsage, scope: scope)
+        let status = AudioObjectSetPropertyData(deviceID, &address, 0, nil, UInt32(size), raw)
+        if status != noErr {
+            let direction = scope == kAudioObjectPropertyScopeInput ? "input" : "output"
+            coreAudioLog.error("IOProc stream usage (\(direction, privacy: .public)) failed on device \(deviceID): \(status)")
+        }
     }
 
     private func checkFloat32(_ deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) throws {
