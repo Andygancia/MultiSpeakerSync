@@ -17,6 +17,7 @@ let package = Package(
         .executableTarget(name: "MultiSpeakerSyncApp", dependencies: ["MultiSpeakerUI"]),
         .executableTarget(name: "msync-diag", dependencies: ["MultiSpeakerCore"]),
         .testTarget(name: "MultiSpeakerCoreTests", dependencies: ["MultiSpeakerCore"]),
+        .testTarget(name: "MultiSpeakerUITests", dependencies: ["MultiSpeakerUI", "MultiSpeakerCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

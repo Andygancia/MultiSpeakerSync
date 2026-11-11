@@ -1,8 +1,81 @@
 import SwiftUI
 
+/// Main window: toolbar, alert banner, speaker list and system-output bar.
+/// `isSimulated` is owned by the App, which replaces the model when it changes.
 public struct ContentView: View {
-    public init() {}
+    let model: AppModel
+    @Binding var isSimulated: Bool
+
+    public init(model: AppModel, isSimulated: Binding<Bool>) {
+        self.model = model
+        _isSimulated = isSimulated
+    }
+
     public var body: some View {
-        Text("MultiSpeaker Sync")
+        VStack(spacing: 0) {
+            if let alert = model.alerts.first {
+                AlertBanner(alert: alert) { action in
+                    if action == .switchToSimulated { isSimulated = true }
+                    model.perform(action, on: alert)
+                }
+                .padding([.horizontal, .top], 12)
+            }
+            List(model.outputs) { row in
+                OutputRowView(row: row, model: model)
+            }
+            Divider()
+            systemOutputBar
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Button {
+                    if model.isRunning { model.stop() } else { Task { await model.start() } }
+                } label: {
+                    Label(model.isRunning ? "Ferma" : "Avvia",
+                          systemImage: model.isRunning ? "stop.fill" : "play.fill")
+                        .labelStyle(.titleAndIcon)
+                }
+                .disabled(model.isStarting)
+                captureLabel
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Toggle("Modalità simulata", isOn: $isSimulated)
+            }
+        }
+        .task(id: ObjectIdentifier(model)) {
+            while !Task.isCancelled {
+                model.refreshLevels()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    @ViewBuilder private var captureLabel: some View {
+        switch model.captureStatus {
+        case .ready(let rate):
+            Text("BlackHole: \(Self.formatRate(rate)) Hz").foregroundStyle(.secondary)
+        case .missingDriver:
+            Text("BlackHole mancante").foregroundStyle(.red)
+        case .permissionDenied:
+            Text("Accesso all'audio negato").foregroundStyle(.red)
+        }
+    }
+
+    private var systemOutputBar: some View {
+        HStack(spacing: 6) {
+            if !model.systemOutputIsVirtual {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            Text("Uscita di sistema: \(model.systemOutputName ?? "nessuna")")
+            Spacer()
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    /// 48000 → "48.000".
+    static func formatRate(_ rate: Double) -> String {
+        Int(rate.rounded()).formatted(.number.locale(Locale(identifier: "it_IT")))
     }
 }
