@@ -2,15 +2,11 @@ import SwiftUI
 import MultiSpeakerCore
 
 /// Shown under the toolbar while the sync test is active: instructions, click interval,
-/// suggested delays and a nudge row (−10/−1/+1/+10 ms) per active speaker.
+/// suggested delays and save. The fine −10/−1/+1/+10 ms steps live in each speaker's row.
 struct SyncTestBar: View {
     let model: AppModel
     /// Opens the save-profile sheet (same as the toolbar menu).
     let onSaveProfile: () -> Void
-
-    private var activeRows: [OutputRow] {
-        model.outputs.filter { $0.isSelected && $0.status == .active }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -33,24 +29,13 @@ struct SyncTestBar: View {
                 Spacer()
                 Button("Salva nel profilo…", action: onSaveProfile)
             }
-            ForEach(activeRows) { row in
-                HStack(spacing: 6) {
-                    Text(row.name)
-                    Spacer()
-                    ForEach([-10.0, -1.0, 1.0, 10.0], id: \.self) { delta in
-                        Button(Self.label(delta)) { model.nudgeDelay(row.uid, by: delta) }
-                    }
-                    Text("\(Int(row.delayMs.rounded())) ms")
-                        .monospacedDigit()
-                        .frame(width: 70, alignment: .trailing)
-                }
-            }
+            Text("Per regolare di precisione usa i pulsanti −10, −1, +1, +10 accanto al Ritardo di ogni cassa.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .padding(12)
+        // Keeps its full height: the speaker list below must not squash it.
+        .fixedSize(horizontal: false, vertical: true)
         .background(.quaternary.opacity(0.5))
-    }
-
-    static func label(_ delta: Double) -> String {
-        (delta < 0 ? "−" : "+") + "\(Int(abs(delta))) ms"
     }
 }

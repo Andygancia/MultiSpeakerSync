@@ -56,6 +56,8 @@ xcodebuild -project MultiSpeakerSync.xcodeproj -scheme MultiSpeakerSync -configu
 
 In alternativa `scripts/build-app.sh` compila una build universale (arm64 e x86_64) con SwiftPM, crea `build/MultiSpeaker Sync.app` e la firma ad hoc con Hardened Runtime ed entitlement per l'ingresso audio. Richiede Xcode installato (oppure `DEVELOPER_DIR` che punta a una toolchain di Xcode): la build universale non funziona con i soli Command Line Tools.
 
+Per installarla: `scripts/install-app.sh` esegue `build-app.sh`, copia l'app in `/Applications/MultiSpeaker Sync.app` e crea il collegamento «MultiSpeaker Sync» sulla Scrivania. Rieseguilo dopo ogni aggiornamento del codice.
+
 Nota: se il progetto sta in una cartella sincronizzata con iCloud (per esempio Scrivania o Documenti), non usare un `-derivedDataPath` dentro il progetto, perché `codesign` rifiuta gli attributi estesi del Finder che iCloud aggiunge. La posizione predefinita di DerivedData e `scripts/build-app.sh` (che esegue `xattr -cr`) vanno bene.
 
 ## Test
@@ -65,6 +67,8 @@ swift test
 ```
 
 Serve Xcode selezionato; in alternativa `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test`. Puoi anche aprire `Package.swift` in Xcode e premere ⌘U. Lo scheme del progetto Xcode non ha un'azione di test: non usare `xcodebuild test`.
+
+Se il progetto sta in una cartella sincronizzata con iCloud (Scrivania, Documenti) e compare `accessing build database … disk I/O error`, la cartella `.build` è stata danneggiata dalla sincronizzazione e i test girerebbero su un binario vecchio. Compila fuori da iCloud: `swift test --scratch-path ~/Library/Caches/MultiSpeakerSync/test-build`. Per lo stesso motivo `scripts/build-app.sh` compila in `~/Library/Caches/MultiSpeakerSync/build`.
 
 I test girano su un sistema audio simulato e non richiedono BlackHole né altoparlanti.
 
@@ -83,7 +87,7 @@ Al primo avvio dell'ascolto macOS chiede il permesso «Microfono»: serve per le
 
 ## Modalità simulata
 
-Attiva «Modalità simulata» nella barra degli strumenti, oppure avvia l'app con l'argomento `--simulated`. Usa dispositivi finti e un generatore al posto di BlackHole: serve per provare l'interfaccia senza driver né casse.
+Attiva «Modalità simulata» dal menu dell'app (MultiSpeaker Sync › Modalità simulata), oppure avvia l'app con l'argomento `--simulated`. Usa dispositivi finti e un generatore al posto di BlackHole: serve per provare l'interfaccia senza driver né casse.
 
 ## Limiti noti
 

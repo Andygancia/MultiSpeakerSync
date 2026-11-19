@@ -60,10 +60,7 @@ public struct ContentView: View {
                         .labelStyle(.titleAndIcon)
                 }
                 .disabled(model.isStarting)
-                captureLabel
-                LevelMeterView(level: model.inputLevel)
-                    .frame(width: 80)
-                    .help("Livello dell'audio ricevuto")
+                sourceIndicator
             }
             ToolbarItem(placement: .primaryAction) {
                 ProfileMenu(model: model, isSaving: $isSavingProfile, isConfirmingDelete: $isConfirmingDelete)
@@ -82,20 +79,32 @@ public struct ContentView: View {
                 }
                 .help("Apri la guida")
             }
-            ToolbarItem(placement: .primaryAction) {
-                Toggle("Modalità simulata", isOn: $isSimulated)
-            }
         }
     }
 
-    @ViewBuilder private var captureLabel: some View {
+    /// Where the audio comes from: input meter, source name and sample rate, centred
+    /// on one line next to Avvia/Ferma.
+    @ViewBuilder private var sourceIndicator: some View {
         switch model.captureStatus {
         case .ready(let rate):
-            Text("BlackHole: \(Self.formatRate(rate)) Hz").foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                InputMeterView(meters: model.meters)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("BlackHole").font(.callout.weight(.medium))
+                    Text("\(Self.formatRate(rate)) kHz").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .fixedSize()
+            .help("Livello dell'audio ricevuto da BlackHole")
         case .missingDriver:
-            Text("BlackHole mancante").foregroundStyle(.red)
+            Label("BlackHole mancante", systemImage: "exclamationmark.triangle.fill")
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(.red)
         case .permissionDenied:
-            Text("Accesso all'audio negato").foregroundStyle(.red)
+            Label("Accesso all'audio negato", systemImage: "exclamationmark.triangle.fill")
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(.red)
         }
     }
 
@@ -112,8 +121,8 @@ public struct ContentView: View {
         .padding(.vertical, 8)
     }
 
-    /// 48000 → "48.000".
+    /// 48000 → "48", 44100 → "44,1" (kHz, Italian decimal comma).
     static func formatRate(_ rate: Double) -> String {
-        Int(rate.rounded()).formatted(.number.locale(Locale(identifier: "it_IT")))
+        (rate / 1000).formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "it_IT")))
     }
 }

@@ -25,7 +25,7 @@ public final class OutputPipeline: @unchecked Sendable {
     static let driftKi = 4e-9
 
     private let ring: StereoRingBuffer
-    private let resampler: HermiteResampler
+    private let resampler: SincResampler
     private let scratch: UnsafeMutablePointer<Float>
     private let nominalRatio: Double
     private let jumpFrames: Int
@@ -51,7 +51,8 @@ public final class OutputPipeline: @unchecked Sendable {
 
         let capacityMs = DelayMath.maxDelayMs + EngineConfig.baseLatencyMs + EngineConfig.ringHeadroomMs
         ring = StereoRingBuffer(minimumCapacityFrames: DelayMath.frames(forMs: capacityMs, sampleRate: inputSampleRate))
-        resampler = HermiteResampler(maxOutputFrames: EngineConfig.maxIOFrames)
+        resampler = SincResampler(maxOutputFrames: EngineConfig.maxIOFrames,
+                                  nominalRatio: inputSampleRate / outputSampleRate)
 
         let scratchCount = EngineConfig.maxIOFrames * StereoRingBuffer.channels
         scratch = UnsafeMutablePointer<Float>.allocate(capacity: scratchCount)

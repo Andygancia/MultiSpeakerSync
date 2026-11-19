@@ -264,6 +264,29 @@ public final class CoreAudioSystem: AudioSystem {
                 if selector == kAudioDevicePropertyDeviceIsAlive { aliveStatus = status }
             }
         }
+        // The device's own volume and mute, so the app's slider follows changes made in
+        // Impostazioni › Suono or with a speaker's buttons. Best effort: failures are logged.
+        let volume: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let value = Self.currentHardwareVolume(deviceID) else { return }
+            self?.emit(.hardwareVolumeChanged(uid: uid, volume: value))
+        }
+        var volumeAddresses = HAL.settableVolumeElements(deviceID).map {
+            AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                       mScope: kAudioObjectPropertyScopeOutput, mElement: $0)
+        }
+        if !volumeAddresses.isEmpty {
+            volumeAddresses.append(HAL.address(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput))
+        }
+        for var address in volumeAddresses {
+            var probe = address
+            guard AudioObjectHasProperty(deviceID, &probe) else { continue }
+            let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, .main, volume)
+            if status == noErr {
+                watch.listeners.append((address, volume))
+            } else {
+                coreAudioLog.error("Volume listener registration failed on device \(deviceID): \(status)")
+            }
+        }
         // Registered even when IsAlive failed, so `stop` → `unwatch` balances the refcount.
         watches[deviceID] = watch
         return aliveStatus
@@ -280,6 +303,32 @@ public final class CoreAudioSystem: AudioSystem {
             var address = address
             AudioObjectRemovePropertyListenerBlock(deviceID, &address, .main, block)
         }
+    }
+
+    // MARK: - Device's own volume
+
+    public func hardwareVolume(uid: String) -> Float? {
+        guard let id = Self.deviceID(forUID: uid) else { return nil }
+        return Self.currentHardwareVolume(id)
+    }
+
+    @discardableResult
+    public func setHardwareVolume(uid: String, _ volume: Float) -> Bool {
+        guard let id = Self.deviceID(forUID: uid) else { return false }
+        let elements = HAL.settableVolumeElements(id)
+        guard !elements.isEmpty else { return false }
+        let value = volume.isFinite ? min(max(volume, 0), 1) : 0
+        for element in elements { HAL.setVolumeScalar(id, element: element, value) }
+        if value > 0 { HAL.setMuted(id, false) }
+        return true
+    }
+
+    /// Volume of a device that has one the app can set; a muted device reads as 0.
+    static func currentHardwareVolume(_ id: AudioDeviceID) -> Float? {
+        let values = HAL.settableVolumeElements(id).compactMap { HAL.volumeScalar(id, element: $0) }
+        guard !values.isEmpty else { return nil }
+        if HAL.isMuted(id) { return 0 }
+        return values.reduce(0, +) / Float(values.count)
     }
 
     // MARK: - Device info
@@ -498,6 +547,51 @@ enum HAL {
             AudioObjectGetPropertyData(id, &address, 0, nil, &size, $0.baseAddress!)
         }
         return status == noErr ? Array(values.prefix(Int(size) / MemoryLayout<T>.stride)) : []
+    }
+
+    // Output volume of a device: one control on the main element, or one per channel.
+
+    static func settableVolumeElements(_ id: AudioDeviceID) -> [AudioObjectPropertyElement] {
+        func settable(_ element: AudioObjectPropertyElement) -> Bool {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                                     mScope: kAudioObjectPropertyScopeOutput, mElement: element)
+            guard AudioObjectHasProperty(id, &address) else { return false }
+            var isSettable: DarwinBoolean = false
+            return AudioObjectIsPropertySettable(id, &address, &isSettable) == noErr && isSettable.boolValue
+        }
+        if settable(kAudioObjectPropertyElementMain) { return [kAudioObjectPropertyElementMain] }
+        let channels = channelCount(id, scope: kAudioObjectPropertyScopeOutput)
+        return channels > 0 ? (1...UInt32(channels)).filter(settable) : []
+    }
+
+    static func volumeScalar(_ id: AudioDeviceID, element: AudioObjectPropertyElement) -> Float? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                                 mScope: kAudioObjectPropertyScopeOutput, mElement: element)
+        var value: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    static func setVolumeScalar(_ id: AudioDeviceID, element: AudioObjectPropertyElement, _ value: Float) {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                                 mScope: kAudioObjectPropertyScopeOutput, mElement: element)
+        var scalar = Float32(value)
+        let status = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<Float32>.size), &scalar)
+        if status != noErr { coreAudioLog.error("Setting volume on device \(id) failed: \(status)") }
+    }
+
+    static func isMuted(_ id: AudioDeviceID) -> Bool {
+        (uint32(id, kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput) ?? 0) != 0
+    }
+
+    static func setMuted(_ id: AudioDeviceID, _ muted: Bool) {
+        var address = address(kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
+        var isSettable: DarwinBoolean = false
+        guard AudioObjectHasProperty(id, &address),
+              AudioObjectIsPropertySettable(id, &address, &isSettable) == noErr, isSettable.boolValue else { return }
+        var value: UInt32 = muted ? 1 : 0
+        let status = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
+        if status != noErr { coreAudioLog.error("Setting mute on device \(id) failed: \(status)") }
     }
 
     static func allDeviceIDs() -> [AudioDeviceID] {

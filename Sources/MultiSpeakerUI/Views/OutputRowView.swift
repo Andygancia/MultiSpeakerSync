@@ -21,7 +21,7 @@ struct OutputRowView: View {
                 StatusBadge(status: row.status)
             }
             if row.isSelected {
-                LevelMeterView(level: row.level)
+                OutputMeterView(meters: model.meters, uid: row.uid)
                     .padding(.leading, 28)
                 controls.padding(.leading, 28)
             }
@@ -44,14 +44,28 @@ struct OutputRowView: View {
             }
             GridRow {
                 Text("Ritardo")
-                Slider(value: Binding(get: { row.delayMs }, set: { model.setDelay(row.uid, ms: $0) }),
-                       in: 0...DelayMath.maxDelayMs, step: 1)
+                // No `step:` here: on macOS it becomes one tick mark per step (2001 of them),
+                // which renders as a solid line and makes the slider ignore drags.
+                // Whole milliseconds come from rounding in the setter instead.
+                Slider(value: Binding(get: { row.delayMs }, set: { model.setDelay(row.uid, ms: $0.rounded()) }),
+                       in: 0...DelayMath.maxDelayMs)
                 HStack(spacing: 4) {
+                    // Fine steps for calibration (the slider moves several ms per pixel).
+                    ForEach([-10.0, -1.0, 1.0, 10.0], id: \.self) { delta in
+                        Button(Self.nudgeLabel(delta)) { model.nudgeDelay(row.uid, by: delta) }
+                            .controlSize(.small)
+                            .help(delta < 0 ? "Riduci il ritardo di \(Int(-delta)) ms"
+                                            : "Aumenta il ritardo di \(Int(delta)) ms")
+                    }
                     DelayField(delayMs: row.delayMs) { model.setDelay(row.uid, ms: $0) }
                     Text("ms")
                 }
             }
         }
+    }
+
+    static func nudgeLabel(_ delta: Double) -> String {
+        (delta < 0 ? "−" : "+") + "\(Int(abs(delta)))"
     }
 
     static func icon(for transport: AudioDeviceInfo.Transport) -> String {

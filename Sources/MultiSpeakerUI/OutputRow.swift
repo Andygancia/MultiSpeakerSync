@@ -21,13 +21,11 @@ public struct OutputRow: Identifiable, Equatable {
     public var delayMs: Double
     public var volume: Float
     public var isMuted: Bool
-    /// 0…1 for the UI (dBFS -60…0 mapped linearly, 20 dB/s decay).
-    public var level: Float
     public var sampleRate: Double
 
     public init(uid: String, name: String, transport: AudioDeviceInfo.Transport, status: ConnectionStatus,
                 isSelected: Bool = false, delayMs: Double = 0, volume: Float = 1, isMuted: Bool = false,
-                level: Float = 0, sampleRate: Double) {
+                sampleRate: Double) {
         self.uid = uid
         self.name = name
         self.transport = transport
@@ -36,7 +34,6 @@ public struct OutputRow: Identifiable, Equatable {
         self.delayMs = delayMs
         self.volume = volume
         self.isMuted = isMuted
-        self.level = level
         self.sampleRate = sampleRate
     }
 }

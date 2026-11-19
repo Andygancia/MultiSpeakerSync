@@ -6,6 +6,9 @@ public enum AudioSystemEvent: Equatable, Sendable {
     case defaultOutputChanged(uid: String?)
     case deviceDied(uid: String)
     case sampleRateChanged(uid: String, rate: Double)
+    /// The device's own output volume changed outside the app (Impostazioni › Suono,
+    /// buttons on a Bluetooth speaker). Only reported for devices with running I/O.
+    case hardwareVolumeChanged(uid: String, volume: Float)
 }
 
 /// Identifies one running I/O stream started through an `AudioSystem`.
@@ -63,4 +66,10 @@ public protocol AudioSystem: AnyObject {
     /// Device-less source (click test without BlackHole).
     func startGenerator(sampleRate: Double, callback: @escaping InputCallback) throws -> IOHandle
     func stop(_ handle: IOHandle)
+    /// The device's own output volume 0…1 (the one in Impostazioni › Suono), or nil when
+    /// the device has no volume the app can set.
+    func hardwareVolume(uid: String) -> Float?
+    /// Sets the device's own output volume (clamped 0…1) and, above 0, clears its own mute.
+    /// Returns false when the device has no settable volume.
+    @discardableResult func setHardwareVolume(uid: String, _ volume: Float) -> Bool
 }

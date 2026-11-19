@@ -32,6 +32,8 @@ private final class StubAudioSystem: AudioSystem {
         try base.startGenerator(sampleRate: sampleRate, callback: callback)
     }
     func stop(_ handle: IOHandle) { base.stop(handle) }
+    func hardwareVolume(uid: String) -> Float? { base.hardwareVolume(uid: uid) }
+    func setHardwareVolume(uid: String, _ volume: Float) -> Bool { base.setHardwareVolume(uid: uid, volume) }
 }
 
 /// Monotonic test clock for `AppModel.refreshLevels()`.
@@ -56,6 +58,11 @@ final class AppModelTests: XCTestCase {
     private func advance(_ sim: SimulatedAudioSystem, seconds: Double) {
         sim.advance(seconds: seconds)
         clock.now += seconds
+    }
+
+    /// What the speaker actually plays at: the app's digital gain times the speaker's own volume.
+    private func effectiveVolume(_ model: AppModel, _ sim: SimulatedAudioSystem, _ uid: String) throws -> Float {
+        try XCTUnwrap(model.engine.pipeline(for: uid)).volume * (sim.hardwareVolume(uid: uid) ?? 1)
     }
 
     private func row(_ model: AppModel, _ uid: String) throws -> OutputRow {
@@ -119,7 +126,7 @@ final class AppModelTests: XCTestCase {
     }
 
     func testRowValuesAppliedWhenPipelineCreated() async throws {
-        let (model, _) = makeModel()
+        let (model, sim) = makeModel()
         model.setSelected("sim.jbl", true)
         model.setDelay("sim.jbl", ms: 120)
         model.setVolume("sim.jbl", 0.5)
@@ -127,18 +134,18 @@ final class AppModelTests: XCTestCase {
         await model.start()
         let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.jbl"))
         XCTAssertEqual(pipeline.delayMs, 120, accuracy: 0.001)
-        XCTAssertEqual(pipeline.volume, 0.5)
+        XCTAssertEqual(try effectiveVolume(model, sim, "sim.jbl"), 0.5, accuracy: 1e-6)
         XCTAssertTrue(pipeline.isMuted)
         XCTAssertEqual(try row(model, "sim.jbl").status, .active)
     }
 
     func testVolumeAndMuteForwarded() async throws {
-        let (model, _) = makeModel()
+        let (model, sim) = makeModel()
         await model.start()
         model.setSelected("sim.jbl", true)
         model.setVolume("sim.jbl", 0.25)
         let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.jbl"))
-        XCTAssertEqual(pipeline.volume, 0.25)
+        XCTAssertEqual(try effectiveVolume(model, sim, "sim.jbl"), 0.25, accuracy: 1e-6)
         model.setMuted("sim.jbl", true)
         XCTAssertTrue(pipeline.isMuted)
         XCTAssertEqual(try row(model, "sim.jbl").volume, 0.25)
@@ -372,7 +379,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(boom.delayMs, 340)
         let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.boom"))
         XCTAssertEqual(pipeline.delayMs, 340, accuracy: 0.001)
-        XCTAssertEqual(pipeline.volume, 0.6)
+        XCTAssertEqual(try effectiveVolume(model, sim, "sim.boom"), 0.6, accuracy: 1e-6)
         XCTAssertTrue(pipeline.isMuted)
         XCTAssertEqual(pipeline.outputSampleRate, 44_100)
         XCTAssertTrue(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.boom") })
@@ -441,7 +448,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(try row(model, "sim.boom").status, .active)
         let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.boom"))
         XCTAssertEqual(pipeline.delayMs, 340, accuracy: 0.001)
-        XCTAssertEqual(pipeline.volume, 0.6)
+        XCTAssertEqual(try effectiveVolume(model, sim, "sim.boom"), 0.6, accuracy: 1e-6)
         XCTAssertTrue(model.alerts.contains { $0.kind == .deviceReconnected(uid: "sim.boom") })
         XCTAssertFalse(model.alerts.contains { $0.kind == .deviceDisconnected(uid: "sim.boom") })
     }
@@ -553,7 +560,7 @@ final class AppModelTests: XCTestCase {
         let pipeline = try XCTUnwrap(model.engine.pipeline(for: "sim.jbl"))
         XCTAssertEqual(pipeline.outputSampleRate, 44_100)
         XCTAssertEqual(pipeline.delayMs, 150, accuracy: 0.001)
-        XCTAssertEqual(pipeline.volume, 0.7)
+        XCTAssertEqual(try effectiveVolume(model, sim, "sim.jbl"), 0.7, accuracy: 1e-6)
         XCTAssertEqual(try row(model, "sim.jbl").status, .active)
         XCTAssertEqual(try row(model, "sim.jbl").sampleRate, 44_100)
         let before = sim.recordedOutput(uid: "sim.jbl").count
@@ -628,12 +635,121 @@ final class AppModelTests: XCTestCase {
         await model.start()
         advance(sim, seconds: 0.5)
         model.refreshLevels()
-        XCTAssertGreaterThan(try row(model, "sim.jbl").level, 0.5)
-        XCTAssertGreaterThan(model.inputLevel, 0.5)
+        XCTAssertGreaterThan(model.meters.level(for: "sim.jbl"), 0.5)
+        XCTAssertGreaterThan(model.meters.inputLevel, 0.5)
         model.setMuted("sim.jbl", true)
         advance(sim, seconds: 3)
         model.refreshLevels()
-        XCTAssertLessThan(try row(model, "sim.jbl").level, 0.05)
+        XCTAssertLessThan(model.meters.level(for: "sim.jbl"), 0.05)
+    }
+
+    /// The speaker list must not change at the meters' 20 Hz rate, or SwiftUI rebuilds
+    /// the rows and interrupts a slider drag in progress.
+    // MARK: - Speaker's own volume
+
+    /// The Volume slider sets the speaker's own volume and leaves the signal at full level,
+    /// so a speaker left low in Impostazioni › Suono doesn't play quiet and hissy.
+    func testVolumeSliderDrivesSpeakerOwnVolume() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        model.setVolume("sim.jbl", 0.25)
+        XCTAssertEqual(try XCTUnwrap(sim.hardwareVolume(uid: "sim.jbl")), 0.25, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(model.engine.pipeline(for: "sim.jbl")).volume, 1)
+        XCTAssertEqual(try row(model, "sim.jbl").volume, 0.25)
+    }
+
+    func testVolumeFallsBackToSignalGainWithoutSpeakerVolume() async throws {
+        let (model, sim) = makeModel()
+        sim.simulateHardwareVolumeSupport(nil, for: "sim.boom")
+        model.setSelected("sim.boom", true)
+        await model.start()
+        model.setVolume("sim.boom", 0.4)
+        XCTAssertEqual(try XCTUnwrap(model.engine.pipeline(for: "sim.boom")).volume, 0.4)
+        XCTAssertNil(sim.hardwareVolume(uid: "sim.boom"))
+    }
+
+    func testRowsShowSpeakerOwnVolume() throws {
+        let sim = SimulatedAudioSystem(clock: .manual)
+        sim.simulateHardwareVolumeSupport(0.126, for: "sim.jbl")
+        sim.simulateHardwareVolumeSupport(0, for: "sim.mac")   // muted or at zero
+        let model = AppModel(system: sim, virtualDevice: SimulatedVirtualDevice(system: sim),
+                             profileStore: nil, isSimulated: true)
+        XCTAssertEqual(try row(model, "sim.jbl").volume, 0.126, accuracy: 1e-6)
+        XCTAssertEqual(try row(model, "sim.mac").volume, 0)
+    }
+
+    /// Volume changed while stopped (no listener running): the speaker's current value wins
+    /// when it is attached, instead of the app overwriting it.
+    func testAttachingAdoptsSpeakerVolumeChangedMeanwhile() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        _ = sim.setHardwareVolume(uid: "sim.jbl", 0.35)
+        await model.start()
+        XCTAssertEqual(try row(model, "sim.jbl").volume, 0.35, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(sim.hardwareVolume(uid: "sim.jbl")), 0.35, accuracy: 1e-6)
+    }
+
+    func testExternalSpeakerVolumeChangeMovesSlider() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        sim.simulateHardwareVolumeChange(0.7, for: "sim.jbl")
+        XCTAssertEqual(try row(model, "sim.jbl").volume, 0.7, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(model.engine.pipeline(for: "sim.jbl")).volume, 1)
+    }
+
+    func testApplyingProfileSetsSpeakerOwnVolume() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = ProfileStore(directory: dir)
+        try store.load()
+        try store.upsert(name: "Cucina", outputs: [
+            OutputSettings(deviceUID: "sim.jbl", deviceName: "JBL", delayMs: 0, volume: 0.45, isMuted: false)])
+        let sim = SimulatedAudioSystem(clock: .manual)
+        let model = AppModel(system: sim, virtualDevice: SimulatedVirtualDevice(system: sim),
+                             profileStore: store, isSimulated: true)
+        model.applyProfile(id: try XCTUnwrap(model.profiles.first).id)
+        XCTAssertEqual(try XCTUnwrap(sim.hardwareVolume(uid: "sim.jbl")), 0.45, accuracy: 1e-6)
+    }
+
+    /// A volume set while the speaker is switched off reaches it when it comes back.
+    func testVolumeSetWhileSpeakerAbsentIsAppliedOnReturn() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        sim.simulateDisconnect(uid: "sim.jbl")
+        model.setVolume("sim.jbl", 0.45)
+        sim.simulateReconnect(uid: "sim.jbl")
+        XCTAssertEqual(try XCTUnwrap(sim.hardwareVolume(uid: "sim.jbl")), 0.45, accuracy: 1e-6)
+        XCTAssertEqual(try row(model, "sim.jbl").volume, 0.45, accuracy: 1e-6)
+    }
+
+    func testRefreshLevelsDoesNotChangeRows() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        await model.start()
+        advance(sim, seconds: 0.5)
+        let before = model.outputs
+        model.refreshLevels()
+        advance(sim, seconds: 0.1)
+        model.refreshLevels()
+        XCTAssertEqual(model.outputs, before)
+        XCTAssertGreaterThan(model.meters.level(for: "sim.jbl"), 0.5)
+    }
+
+    func testSourceRateIsShownInKilohertz() {
+        XCTAssertEqual(ContentView.formatRate(48_000), "48")
+        XCTAssertEqual(ContentView.formatRate(44_100), "44,1")
+        XCTAssertEqual(ContentView.formatRate(96_000), "96")
+    }
+
+    func testSegmentedMeterColours() {
+        // Segment i covers up to (i + 1) / 16 of the scale; thresholds 0.8 (-12 dBFS) and 0.95 (-3 dBFS).
+        XCTAssertEqual(SegmentedLevelMeterView.color(for: 0), .green)
+        XCTAssertEqual(SegmentedLevelMeterView.color(for: 11), .green)   // 0.75
+        XCTAssertEqual(SegmentedLevelMeterView.color(for: 12), .yellow)  // 0.8125
+        XCTAssertEqual(SegmentedLevelMeterView.color(for: 14), .yellow)  // 0.9375
+        XCTAssertEqual(SegmentedLevelMeterView.color(for: 15), .red)     // 1.0
     }
 
     func testLevelMappingAndDecay() {

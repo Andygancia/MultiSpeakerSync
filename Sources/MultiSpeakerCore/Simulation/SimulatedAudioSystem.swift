@@ -67,6 +67,8 @@ public final class SimulatedAudioSystem: AudioSystem {
     private var present: Set<String>
     private var skews: [String: Double] = [:]
     private var defaultOutput: String?
+    /// The devices' own output volume; a missing key means "no settable volume".
+    private var hardwareVolumes: [String: Float] = [:]
     private var streams: [Int: Stream] = [:]
     private var nextHandleID = 1
     private var virtualNow = 0.0
@@ -83,6 +85,10 @@ public final class SimulatedAudioSystem: AudioSystem {
         present = Set(order)
         defaultOutput = devices.first { $0.uid == "sim.mac" }?.uid
             ?? devices.first { $0.outputChannels > 0 && $0.inputChannels == 0 }?.uid
+        // Real speakers have their own volume; virtual devices don't.
+        hardwareVolumes = Dictionary(uniqueKeysWithValues: devices
+            .filter { $0.outputChannels > 0 && $0.transport != .virtual && $0.transport != .aggregate }
+            .map { ($0.uid, Float(1)) })
         if clock == .realtime { startTicker() }
     }
 
@@ -216,6 +222,30 @@ public final class SimulatedAudioSystem: AudioSystem {
     public func simulateDefaultOutput(uid: String?) {
         lock.withLock { defaultOutput = uid }
         emit(.defaultOutputChanged(uid: uid))
+    }
+
+    public func hardwareVolume(uid: String) -> Float? {
+        lock.withLock { present.contains(uid) ? hardwareVolumes[uid] : nil }
+    }
+
+    @discardableResult
+    public func setHardwareVolume(uid: String, _ volume: Float) -> Bool {
+        lock.withLock {
+            guard present.contains(uid), hardwareVolumes[uid] != nil else { return false }
+            hardwareVolumes[uid] = volume.isFinite ? min(max(volume, 0), 1) : 0
+            return true
+        }
+    }
+
+    /// Test hook: the device's own volume (nil = the device has none the app can set).
+    public func simulateHardwareVolumeSupport(_ volume: Float?, for uid: String) {
+        lock.withLock { hardwareVolumes[uid] = volume }
+    }
+
+    /// Test hook: the volume changed outside the app (Impostazioni › Suono, speaker buttons).
+    public func simulateHardwareVolumeChange(_ volume: Float, for uid: String) {
+        lock.withLock { hardwareVolumes[uid] = volume }
+        emit(.hardwareVolumeChanged(uid: uid, volume: volume))
     }
 
     // MARK: - Scheduling

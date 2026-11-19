@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* MultiSpeakerSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* MultiSpeakerSync.swift */; };
 		A10000000000000000000003 /* MultiSpeakerUI in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000004 /* MultiSpeakerUI */; };
+		A10000000000000000000020 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000021 /* AppIcon.icns */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -16,6 +17,7 @@
 		A10000000000000000000005 /* MultiSpeakerSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MultiSpeakerSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000007 /* MultiSpeakerSync.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MultiSpeakerSync.entitlements; sourceTree = "<group>"; };
+		A10000000000000000000021 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -44,6 +46,7 @@
 				A10000000000000000000002 /* MultiSpeakerSync.swift */,
 				A10000000000000000000006 /* Info.plist */,
 				A10000000000000000000007 /* MultiSpeakerSync.entitlements */,
+				A10000000000000000000021 /* AppIcon.icns */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -115,6 +118,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000020 /* AppIcon.icns in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

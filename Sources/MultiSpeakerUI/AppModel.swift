@@ -31,8 +31,10 @@ public final class AppModel {
     public private(set) var systemOutputIsVirtual = false
     /// The banner shows the first one; never two alerts with the same `Kind`.
     public private(set) var alerts: [AppAlert] = []
-    /// Capture level, same 0…1 scale as `OutputRow.level`.
-    public private(set) var inputLevel: Float = 0
+    /// Meter levels, deliberately outside `outputs` (see `LevelMeters`).
+    public let meters = LevelMeters()
+    /// Capture level, same 0…1 scale as the output meters.
+    public var inputLevel: Float { meters.inputLevel }
     /// True while the periodic click replaces the capture (see `setSyncTest`).
     public private(set) var isSyncTestActive = false
     /// Saved profiles, sorted by name.
@@ -67,6 +69,9 @@ public final class AppModel {
     /// Devices whose output refused the float32 stream format; not retried until the device
     /// goes away, changes rate, or the user selects it again.
     @ObservationIgnored private var unsupportedStreamUIDs: Set<String> = []
+    /// Speakers whose volume was set (slider or profile) while they were absent: the row's
+    /// volume is written to the speaker when it is attached, instead of read from it.
+    @ObservationIgnored private var pendingVolumeUIDs: Set<String> = []
     /// Capture device of the running engine; nil when stopped or running on the click generator.
     @ObservationIgnored private var runningCaptureUID: String?
     /// Last default output seen, to tell whether a change moved sound away from the published output.
@@ -188,9 +193,8 @@ public final class AppModel {
         engine.stop()
         isRunning = false
         runningCaptureUID = nil
-        inputLevel = 0
+        meters.resetAll()
         for i in outputs.indices {
-            outputs[i].level = 0
             if outputs[i].status == .active { outputs[i].status = .available }
         }
     }
@@ -276,7 +280,7 @@ public final class AppModel {
             if isRunning { attachPipeline(uid) }
         } else {
             idleEngine?.removeOutput(uid: uid)
-            outputs[i].level = 0
+            meters.reset(uid)
             if outputs[i].status == .active { outputs[i].status = .available }
         }
     }
@@ -288,11 +292,19 @@ public final class AppModel {
         idleEngine?.pipeline(for: uid)?.delayMs = value
     }
 
+    /// Sets the speaker's own volume when it has one (the signal then stays at full level,
+    /// which avoids a quiet, hissy speaker); otherwise lowers the signal sent to it.
     public func setVolume(_ uid: String, _ v: Float) {
         guard let i = index(of: uid) else { return }
         let value = v.isNaN ? 0 : min(max(v, 0), 1)
         outputs[i].volume = value
-        idleEngine?.pipeline(for: uid)?.volume = value
+        guard device(uid) != nil else {
+            pendingVolumeUIDs.insert(uid)
+            return
+        }
+        pendingVolumeUIDs.remove(uid)
+        let onSpeaker = system.setHardwareVolume(uid: uid, value)
+        idleEngine?.pipeline(for: uid)?.volume = onSpeaker ? 1 : value
     }
 
     public func setMuted(_ uid: String, _ m: Bool) {
@@ -309,7 +321,16 @@ public final class AppModel {
         do {
             let pipeline = try engine.addOutput(uid: uid, outputSampleRate: info.nominalSampleRate)
             pipeline.delayMs = outputs[i].delayMs
-            pipeline.volume = outputs[i].volume
+            if pendingVolumeUIDs.remove(uid) != nil, system.setHardwareVolume(uid: uid, outputs[i].volume) {
+                // Set while the speaker was away: it gets the app's value now.
+                pipeline.volume = 1
+            } else if let speakerVolume = system.hardwareVolume(uid: uid) {
+                // The speaker's volume may have changed while nothing listened to it.
+                outputs[i].volume = speakerVolume
+                pipeline.volume = 1
+            } else {
+                pipeline.volume = outputs[i].volume
+            }
             pipeline.isMuted = outputs[i].isMuted
             outputs[i].status = .active
         } catch let error as AudioSystemError where error.isUnsupportedFormat {
@@ -452,12 +473,13 @@ public final class AppModel {
             let peak = engine?.pipeline(for: outputs[i].uid)?.readPeak() ?? 0
             // A muted speaker plays silence: ignore the fade-out block still in the peak.
             let target = outputs[i].isMuted ? 0 : Self.level(forPeak: peak)
-            let level = Self.decayedLevel(previous: outputs[i].level, target: target, elapsed: elapsed)
-            if level != outputs[i].level { outputs[i].level = level }
+            let uid = outputs[i].uid
+            meters.setLevel(Self.decayedLevel(previous: meters.level(for: uid), target: target, elapsed: elapsed),
+                            for: uid)
         }
         let inputPeak = isRunning ? engine?.readInputPeak() ?? 0 : 0
-        let input = Self.decayedLevel(previous: inputLevel, target: Self.level(forPeak: inputPeak), elapsed: elapsed)
-        if input != inputLevel { inputLevel = input }
+        meters.setInputLevel(Self.decayedLevel(previous: meters.inputLevel,
+                                               target: Self.level(forPeak: inputPeak), elapsed: elapsed))
     }
 
     /// Linear peak → 0…1: dBFS = 20·log10(max(peak, 1e-6)), level = (dBFS + 60) / 60 clamped.
@@ -481,6 +503,11 @@ public final class AppModel {
             refreshAll()
         case .sampleRateChanged(let uid, _):
             handleSampleRateChange(uid)
+        case .hardwareVolumeChanged(let uid, let volume):
+            // Changed in Impostazioni › Suono or on the speaker: the slider follows,
+            // nothing is written back.
+            guard let i = index(of: uid), volume.isFinite else { return }
+            outputs[i].volume = min(max(volume, 0), 1)
         case .defaultOutputChanged(let uid):
             let previous = defaultOutputUID
             defaultOutputUID = uid
@@ -502,7 +529,7 @@ public final class AppModel {
             seenAbsentUIDs.remove(uid)
             guard let i = index(of: uid) else { return }
             outputs[i].status = .disconnected
-            outputs[i].level = 0
+            meters.reset(uid)
             if outputs[i].isSelected {
                 enqueueReplacingDeviceAlerts(.deviceDisconnected(uid: uid, name: outputs[i].name), uid: uid)
             }
@@ -530,7 +557,7 @@ public final class AppModel {
         outputs[i].sampleRate = info.nominalSampleRate
         if let issue = FormatValidator.validateOutput(info) {
             idleEngine?.removeOutput(uid: uid)
-            outputs[i].level = 0
+            meters.reset(uid)
             outputs[i].status = .unsupported(issue)
             if outputs[i].isSelected {
                 enqueueReplacingDeviceAlerts(.unsupportedFormat(uid: uid, name: outputs[i].name, issue: issue),
@@ -609,13 +636,14 @@ public final class AppModel {
             let previous = outputs.first { $0.uid == info.uid }
             var row = previous
                 ?? OutputRow(uid: info.uid, name: info.name, transport: info.transport,
-                             status: .available, sampleRate: info.nominalSampleRate)
+                             status: .available, volume: system.hardwareVolume(uid: info.uid) ?? 1,
+                             sampleRate: info.nominalSampleRate)
             row.name = info.name
             row.transport = info.transport
             row.sampleRate = info.nominalSampleRate
             if deadUIDs.contains(info.uid) {
                 row.status = .disconnected
-                row.level = 0
+                meters.reset(info.uid)
                 return row
             }
             row.status = idleEngine?.pipeline(for: info.uid) != nil ? .active : status(forDevice: info)
@@ -630,7 +658,7 @@ public final class AppModel {
                 enqueueReplacingDeviceAlerts(.deviceDisconnected(uid: row.uid, name: row.name), uid: row.uid)
             }
             row.status = .disconnected
-            row.level = 0
+            meters.reset(row.uid)
             rows.append(row)
         }
         outputs = rows

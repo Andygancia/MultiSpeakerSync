@@ -172,7 +172,15 @@ final class OutputPipelineTests: XCTestCase {
 
     func testPeakMeterReportsAndResets() {
         let p = OutputPipeline(deviceUID: "pk", inputSampleRate: 48_000, outputSampleRate: 48_000)
-        drive(p, seconds: 1, inRate: 48_000, outRate: 48_000, collect: false) { $0 == 1_000 ? (0.8, 0.8) : (0, 0) }
+        // 0.1 s of 1 kHz peaking at 0.8 under a smooth (Hann) envelope: a band-limited signal.
+        // A one-sample spike or an abrupt burst is not, and the anti-aliasing filter rightly
+        // smooths or rings on it.
+        drive(p, seconds: 1, inRate: 48_000, outRate: 48_000, collect: false) { i in
+            guard (1_000..<5_800).contains(i) else { return (0, 0) }
+            let envelope = 0.5 - 0.5 * cos(2 * Double.pi * Double(i - 1_000) / 4_800)
+            let s = 0.8 * Float(envelope * sin(2 * Double.pi * 1_000 * Double(i) / 48_000 + Double.pi / 2))
+            return (s, s)
+        }
         XCTAssertEqual(p.readPeak(), 0.8, accuracy: 0.01)
         drive(p, seconds: 1, inRate: 48_000, outRate: 48_000, collect: false) { _ in (0, 0) }
         XCTAssertEqual(p.readPeak(), 0)
