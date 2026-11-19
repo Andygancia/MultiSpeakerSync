@@ -92,6 +92,41 @@ final class OutputPipelineTests: XCTestCase {
         XCTAssertEqual(peak, 0.5, accuracy: 0.01)
     }
 
+    func testMasterMultipliesVolume() {
+        let p = OutputPipeline(deviceUID: "mv", inputSampleRate: 48_000, outputSampleRate: 48_000)
+        p.volume = 0.5
+        p.masterVolume = 0.5
+        let out = drive(p, seconds: 1.5, inRate: 48_000, outRate: 48_000, input: sine(1_000, rate: 48_000))
+        let peak = out.suffix(24_000 * 2).map { abs($0) }.max() ?? 0
+        XCTAssertEqual(peak, 0.25, accuracy: 0.01)
+    }
+
+    func testMasterClamps() {
+        let p = OutputPipeline(deviceUID: "mc", inputSampleRate: 48_000, outputSampleRate: 48_000)
+        XCTAssertEqual(p.masterVolume, 1)
+        p.masterVolume = 2
+        XCTAssertEqual(p.masterVolume, 1)
+        p.masterVolume = -1
+        XCTAssertEqual(p.masterVolume, 0)
+        p.masterVolume = .nan
+        XCTAssertEqual(p.masterVolume, 0)
+    }
+
+    func testMutedStaysSilentWhenMasterChanges() {
+        let p = OutputPipeline(deviceUID: "mm", inputSampleRate: 48_000, outputSampleRate: 48_000)
+        let input = sine(1_000, rate: 48_000)
+        p.isMuted = true
+        drive(p, seconds: 1, inRate: 48_000, outRate: 48_000, collect: false, input: input)
+        p.masterVolume = 0.3
+        let out = drive(p, seconds: 0.5, inRate: 48_000, outRate: 48_000, input: input)
+        XCTAssertTrue(out.dropFirst(512 * 2).allSatisfy { $0 == 0 })
+        // Unmuting ramps up to volume × master, never towards the full gain.
+        p.isMuted = false
+        let after = drive(p, seconds: 0.5, inRate: 48_000, outRate: 48_000, input: input)
+        XCTAssertLessThanOrEqual(after.map { abs($0) }.max() ?? 0, 0.33, "resampler overshoot only, no burst towards full gain")
+        XCTAssertEqual(after.suffix(12_000 * 2).map { abs($0) }.max() ?? 0, 0.3, accuracy: 0.01)
+    }
+
     func testMuteSilencesAfterOneBlock() {
         let p = OutputPipeline(deviceUID: "m", inputSampleRate: 48_000, outputSampleRate: 48_000)
         let input = sine(1_000, rate: 48_000)

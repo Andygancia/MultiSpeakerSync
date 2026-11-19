@@ -40,6 +40,15 @@ public final class AudioEngine {
     /// at the capture rate by `start` if it differs.
     public private(set) var inputSampleRate: Double = AudioEngine.generatorSampleRate
 
+    /// Global gain applied to every output (clamped to 0...1, NaN maps to 0).
+    /// New outputs, including those re-created by `start`, inherit it.
+    public var masterVolume: Float = 1 {
+        didSet {
+            masterVolume = masterVolume.isNaN ? 0 : min(max(masterVolume, 0), 1)
+            for entry in outputs.values { entry.pipeline.masterVolume = masterVolume }
+        }
+    }
+
     /// Atomic flag read by the capture thread; `.testClick` replaces the input with clicks.
     public var source: Source {
         get { fanOut.clickActive.load() ? .testClick : .capture }
@@ -128,6 +137,7 @@ public final class AudioEngine {
         }
         let pipeline = OutputPipeline(deviceUID: uid, inputSampleRate: inputSampleRate,
                                       outputSampleRate: outputSampleRate)
+        pipeline.masterVolume = masterVolume
         let retained = Unmanaged.passRetained(pipeline)
         fanOut.publish(retained, in: slot)
         do {

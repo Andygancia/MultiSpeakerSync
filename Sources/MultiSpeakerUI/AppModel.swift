@@ -43,6 +43,8 @@ public final class AppModel {
     public var isGuidePresented = false
     /// The profile last applied or saved; cleared when it is deleted.
     public private(set) var currentProfileID: UUID?
+    /// Global level applied on top of every speaker's own volume, 0…1.
+    public private(set) var masterVolume: Float = 1
     public var currentProfile: Profile? { profiles.first { $0.id == currentProfileID } }
     /// Click period of the sync test, 500…2000 ms.
     public var clickIntervalMs: Double = 1_000 {
@@ -56,6 +58,9 @@ public final class AppModel {
     @ObservationIgnored private let system: AudioSystem
     @ObservationIgnored private let virtualDevice: VirtualDeviceProvider
     @ObservationIgnored private let profileStore: ProfileStore?
+    /// Where the master volume is remembered across launches; nil keeps it in memory only.
+    @ObservationIgnored private let defaults: UserDefaults?
+    static let masterVolumeKey = "masterVolume"
     /// UID returned by `ensurePublishedOutput()`; may not be listed in `devices()` yet.
     @ObservationIgnored private var publishedUID: String?
     @ObservationIgnored private var stopRequestedWhileStarting = false
@@ -83,13 +88,19 @@ public final class AppModel {
     @ObservationIgnored private(set) var pendingRestart: Task<Void, Never>?
 
     public init(system: AudioSystem, virtualDevice: VirtualDeviceProvider, profileStore: ProfileStore?,
-                isSimulated: Bool, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+                isSimulated: Bool, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                defaults: UserDefaults? = nil) {
         self.system = system
         self.virtualDevice = virtualDevice
         self.profileStore = profileStore
         self.isSimulated = isSimulated
         self.now = now
+        self.defaults = defaults
         engine = AudioEngine(system: system)
+        if let stored = (defaults?.object(forKey: Self.masterVolumeKey) as? NSNumber)?.floatValue, stored.isFinite {
+            masterVolume = min(max(stored, 0), 1)
+        }
+        engine.masterVolume = masterVolume
         system.eventHandler = { [weak self] event in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { self?.handle(event) }
@@ -106,7 +117,7 @@ public final class AppModel {
         let system = CoreAudioSystem()
         return AppModel(system: system, virtualDevice: BlackHoleVirtualDevice(system: system),
                         profileStore: ProfileStore(directory: ProfileStore.defaultDirectory()),
-                        isSimulated: false)
+                        isSimulated: false, defaults: .standard)
     }
 
     public static func simulated() -> AppModel {
@@ -159,6 +170,7 @@ public final class AppModel {
                 resetSyncTest()
                 return false
             }
+            engine.masterVolume = masterVolume // may have changed while the start was in flight
             isRunning = true
             runningCaptureUID = captureUID
             if captureUID != nil {
@@ -307,6 +319,15 @@ public final class AppModel {
         idleEngine?.pipeline(for: uid)?.volume = onSpeaker ? 1 : value
     }
 
+    /// Sets the global level: forwarded to every pipeline (present and future) and remembered.
+    /// Speakers' own volumes, hardware included, are left alone.
+    public func setMasterVolume(_ v: Float) {
+        let value = v.isNaN ? 0 : min(max(v, 0), 1)
+        masterVolume = value
+        idleEngine?.masterVolume = value
+        defaults?.set(value, forKey: Self.masterVolumeKey)
+    }
+
     public func setMuted(_ uid: String, _ m: Bool) {
         guard let i = index(of: uid) else { return }
         outputs[i].isMuted = m
@@ -374,7 +395,7 @@ public final class AppModel {
             OutputSettings(deviceUID: $0.uid, deviceName: $0.name, delayMs: $0.delayMs,
                            volume: $0.volume, isMuted: $0.isMuted)
         }
-        let profile = try store.upsert(name: name, outputs: settings)
+        let profile = try store.upsert(name: name, outputs: settings, masterVolume: masterVolume)
         profiles = store.profiles
         currentProfileID = profile.id
         try? store.markUsed(id: profile.id) // the profile is saved; remembering it is best effort
@@ -394,6 +415,7 @@ public final class AppModel {
     /// speaker that is not present becomes a `.disconnected` row that attaches when it returns.
     public func applyProfile(id: UUID) {
         guard let store = profileStore, let profile = profiles.first(where: { $0.id == id }) else { return }
+        if let master = profile.masterVolume { setMasterVolume(master) }
         for row in outputs where row.isSelected { setSelected(row.uid, false) }
         refreshDevices() // drops unselected rows of speakers that are gone
         for settings in profile.outputs {

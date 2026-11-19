@@ -185,6 +185,42 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(store.profiles.map(\.name), ["CENA", "Festa"])
     }
 
+    func testUpsertStoresMasterVolume() throws {
+        let store = ProfileStore(directory: directory)
+        try store.upsert(name: "A", outputs: [], masterVolume: 0.6)
+        let reloaded = ProfileStore(directory: directory)
+        try reloaded.load()
+        XCTAssertEqual(reloaded.profiles.first?.masterVolume, 0.6)
+    }
+
+    func testUpsertClampsMasterVolumeAndReplacesIncludingNil() throws {
+        let store = ProfileStore(directory: directory)
+        XCTAssertEqual(try store.upsert(name: "A", outputs: [], masterVolume: 1.7).masterVolume, 1)
+        XCTAssertEqual(try store.upsert(name: "A", outputs: [], masterVolume: -2).masterVolume, 0)
+        XCTAssertEqual(try store.upsert(name: "A", outputs: [], masterVolume: .nan).masterVolume, 0)
+        try store.upsert(name: "A", outputs: [], masterVolume: 0.4)
+        try store.upsert(name: "a", outputs: [])
+        XCTAssertEqual(store.profiles.count, 1)
+        XCTAssertNil(store.profiles[0].masterVolume)
+    }
+
+    func testLegacyProfileWithoutMasterLoads() throws {
+        let store = ProfileStore(directory: directory)
+        try store.upsert(name: "A", outputs: settings(), masterVolume: 0.6)
+        let data = try Data(contentsOf: fileURL)
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var profiles = try XCTUnwrap(root["profiles"] as? [[String: Any]])
+        XCTAssertNotNil(profiles[0]["masterVolume"])
+        profiles[0].removeValue(forKey: "masterVolume")
+        root["profiles"] = profiles
+        try JSONSerialization.data(withJSONObject: root).write(to: fileURL)
+
+        let reloaded = ProfileStore(directory: directory)
+        XCTAssertNoThrow(try reloaded.load())
+        XCTAssertEqual(reloaded.profiles.count, 1)
+        XCTAssertNil(reloaded.profiles[0].masterVolume)
+    }
+
     func testErrorDescriptionsAreItalian() {
         XCTAssertEqual(ProfileStoreError.invalidName.localizedDescription, "Inserisci un nome.")
         XCTAssertEqual(ProfileStoreError.notFound.localizedDescription, "Profilo non trovato.")

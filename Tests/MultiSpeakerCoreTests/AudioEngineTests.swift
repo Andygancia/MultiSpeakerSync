@@ -172,4 +172,15 @@ final class AudioEngineTests: XCTestCase {
         XCTAssertFalse(AudioSystemError.osStatus(-50, "start device").isUnsupportedFormat)
         XCTAssertFalse(AudioSystemError.permissionDenied.isUnsupportedFormat)
     }
+
+    func testMasterAppliesToExistingAndNewOutputs() throws {
+        let sim = SimulatedAudioSystem(clock: .manual)
+        let engine = AudioEngine(system: sim)
+        try engine.start(captureUID: capture)
+        try engine.addOutput(uid: "sim.jbl", outputSampleRate: 48_000)
+        engine.masterVolume = 0.4
+        XCTAssertEqual(try XCTUnwrap(engine.pipeline(for: "sim.jbl")).masterVolume, 0.4)
+        try engine.addOutput(uid: "sim.mac", outputSampleRate: 48_000)
+        XCTAssertEqual(try XCTUnwrap(engine.pipeline(for: "sim.mac")).masterVolume, 0.4)
+    }
 }

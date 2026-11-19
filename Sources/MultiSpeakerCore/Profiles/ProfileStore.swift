@@ -75,6 +75,7 @@ public final class ProfileStore {
         profiles = contents.profiles.map { profile in
             var profile = profile
             profile.outputs = profile.outputs.map(Self.clamped)
+            profile.masterVolume = profile.masterVolume.map { $0.isNaN ? 0 : min(max($0, 0), 1) }
             return profile
         }
         sortProfiles()
@@ -83,18 +84,20 @@ public final class ProfileStore {
     }
 
     @discardableResult
-    public func upsert(name: String, outputs: [OutputSettings]) throws -> Profile {
+    public func upsert(name: String, outputs: [OutputSettings], masterVolume: Float? = nil) throws -> Profile {
         try requireAvailable()
         let trimmed = try Self.validated(name)
         let previous = (profiles, lastUsedProfileID)
+        let master = masterVolume.map { $0.isNaN ? 0 : min(max($0, 0), 1) }
         let profile: Profile
         if let i = profiles.firstIndex(where: { Self.sameName($0.name, trimmed) }) {
             profiles[i].name = trimmed
             profiles[i].outputs = outputs
+            profiles[i].masterVolume = master
             profiles[i].updatedAt = Date()
             profile = profiles[i]
         } else {
-            profile = Profile(name: trimmed, outputs: outputs)
+            profile = Profile(name: trimmed, outputs: outputs, masterVolume: master)
             profiles.append(profile)
         }
         sortProfiles()

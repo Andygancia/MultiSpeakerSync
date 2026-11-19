@@ -8,7 +8,7 @@ import Foundation
 /// - `push`: capture thread only (ring producer).
 /// - `render`: this output's IO thread only (ring consumer; owns resampler,
 ///   drift controller, priming state and gain ramp).
-/// - `delayMs`, `volume`, `isMuted`, `readPeak()`, `fillMs`, `underrunCount`:
+/// - `delayMs`, `volume`, `masterVolume`, `isMuted`, `readPeak()`, `fillMs`, `underrunCount`:
 ///   any thread (lock-free atomics / snapshots).
 ///
 /// The output latency is held at `baseLatencyMs + delayMs` worth of input
@@ -32,6 +32,7 @@ public final class OutputPipeline: @unchecked Sendable {
 
     private let delayStore = RTAtomicFloat(0)
     private let volumeStore = RTAtomicFloat(1)
+    private let masterStore = RTAtomicFloat(1)
     private let mutedStore = RTAtomicBool(false)
     private let peakStore = RTAtomicFloat(0)
 
@@ -80,6 +81,12 @@ public final class OutputPipeline: @unchecked Sendable {
     public var volume: Float {
         get { volumeStore.load() }
         set { volumeStore.store(newValue.isNaN ? 0 : min(max(newValue, 0), 1)) }
+    }
+
+    /// Global gain applied on top of `volume`, clamped to 0...1 (NaN maps to 0).
+    public var masterVolume: Float {
+        get { masterStore.load() }
+        set { masterStore.store(newValue.isNaN ? 0 : min(max(newValue, 0), 1)) }
     }
 
     public var isMuted: Bool {
@@ -154,7 +161,7 @@ public final class OutputPipeline: @unchecked Sendable {
             drift.reset()
             // Silent blocks skip the gain stage, so start the ramp from the current
             // setting rather than a stale gain (no burst on a muted output).
-            previousGain = mutedStore.load() ? 0 : volumeStore.load()
+            previousGain = targetGain()
             ratio = nominalRatio
         }
 
@@ -171,10 +178,15 @@ public final class OutputPipeline: @unchecked Sendable {
         applyGainAndMap(into: dst, frames: frames, channels: channels)
     }
 
+    /// Effective gain: 0 when muted, otherwise `volume * masterVolume`.
+    private func targetGain() -> Float {
+        mutedStore.load() ? 0 : volumeStore.load() * masterStore.load()
+    }
+
     /// Applies the ramped gain to `scratch` in place, updates the peak meter and
     /// maps stereo onto the device's channel layout.
     private func applyGainAndMap(into dst: UnsafeMutablePointer<Float>, frames: Int, channels: Int) {
-        let gain: Float = mutedStore.load() ? 0 : volumeStore.load()
+        let gain = targetGain()
         let startGain = previousGain
         let step = (gain - startGain) / Float(frames)
         let last = frames - 1

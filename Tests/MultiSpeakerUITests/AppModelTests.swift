@@ -1025,4 +1025,93 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.profileNameConflicts("Nuovo"))
         XCTAssertFalse(model.profileNameConflicts("   "))
     }
+
+    // MARK: - Master volume
+
+    private func makeModel(defaults: UserDefaults?, store: ProfileStore? = nil) -> (AppModel, SimulatedAudioSystem) {
+        let sim = SimulatedAudioSystem(clock: .manual)
+        let clock = self.clock
+        let model = AppModel(system: sim, virtualDevice: SimulatedVirtualDevice(system: sim),
+                             profileStore: store, isSimulated: true, now: { clock.now }, defaults: defaults)
+        return (model, sim)
+    }
+
+    private func makeDefaults() -> UserDefaults {
+        let name = UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
+    func testMasterVolumeForwardedToPipelines() async throws {
+        let (model, sim) = makeModel()
+        model.setSelected("sim.jbl", true)
+        model.setSelected("sim.boom", true)
+        await model.start()
+        model.setVolume("sim.boom", 0.5)
+        let jblBefore = sim.hardwareVolume(uid: "sim.jbl")
+        let boomBefore = sim.hardwareVolume(uid: "sim.boom")
+        model.setMasterVolume(0.5)
+        XCTAssertEqual(model.masterVolume, 0.5)
+        XCTAssertEqual(model.engine.pipeline(for: "sim.jbl")?.masterVolume, 0.5)
+        XCTAssertEqual(model.engine.pipeline(for: "sim.boom")?.masterVolume, 0.5)
+        XCTAssertEqual(try row(model, "sim.boom").volume, 0.5)
+        XCTAssertEqual(sim.hardwareVolume(uid: "sim.jbl"), jblBefore)
+        XCTAssertEqual(sim.hardwareVolume(uid: "sim.boom"), boomBefore)
+    }
+
+    func testMasterVolumeAppliedToLaterSpeaker() async throws {
+        let (model, _) = makeModel()
+        model.setMasterVolume(0.3)
+        await model.start()
+        model.setSelected("sim.jbl", true)
+        XCTAssertEqual(model.engine.pipeline(for: "sim.jbl")?.masterVolume, 0.3)
+    }
+
+    func testMasterVolumeClamps() {
+        let (model, _) = makeModel()
+        model.setMasterVolume(1.5)
+        XCTAssertEqual(model.masterVolume, 1)
+        model.setMasterVolume(.nan)
+        XCTAssertEqual(model.masterVolume, 0)
+    }
+
+    func testMasterVolumeRemembered() {
+        let defaults = makeDefaults()
+        let (first, _) = makeModel(defaults: defaults)
+        first.setMasterVolume(0.7)
+        let (second, _) = makeModel(defaults: defaults)
+        XCTAssertEqual(second.masterVolume, 0.7)
+        XCTAssertEqual(second.engine.masterVolume, 0.7)
+        let (fresh, _) = makeModel(defaults: makeDefaults())
+        XCTAssertEqual(fresh.masterVolume, 1)
+
+        let corrupt = makeDefaults()
+        corrupt.set("x", forKey: AppModel.masterVolumeKey)
+        XCTAssertEqual(makeModel(defaults: corrupt).0.masterVolume, 1)
+        corrupt.set(5, forKey: AppModel.masterVolumeKey)
+        XCTAssertEqual(makeModel(defaults: corrupt).0.masterVolume, 1)
+    }
+
+    func testProfileSavesAndRestoresMaster() throws {
+        let store = makeStore()
+        let (model, _) = makeModel(store: store)
+        model.setMasterVolume(0.6)
+        model.setSelected("sim.jbl", true)
+        try model.saveProfile(named: "M")
+        model.setMasterVolume(1)
+        let id = try XCTUnwrap(model.profiles.first { $0.name == "M" }?.id)
+        model.applyProfile(id: id)
+        XCTAssertEqual(model.masterVolume, 0.6)
+    }
+
+    func testLegacyProfileKeepsMaster() throws {
+        let store = makeStore()
+        let profile = try store.upsert(name: "Vecchio", outputs: [
+            OutputSettings(deviceUID: "sim.jbl", deviceName: "JBL", delayMs: 0, volume: 1, isMuted: false)])
+        let (model, _) = makeModel(store: store)
+        model.setMasterVolume(0.4)
+        model.applyProfile(id: profile.id)
+        XCTAssertEqual(model.masterVolume, 0.4)
+    }
 }

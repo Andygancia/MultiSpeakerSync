@@ -27,6 +27,8 @@ public struct ContentView: View {
                 SyncTestBar(model: model, onSaveProfile: { isSavingProfile = true })
                 Divider()
             }
+            MasterVolumeBar(model: model)
+            Divider()
             List(model.outputs) { row in
                 OutputRowView(row: row, model: model)
             }
